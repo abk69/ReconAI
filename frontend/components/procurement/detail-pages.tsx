@@ -18,7 +18,8 @@ import {
   listGoodsReceipts,
   listInvoices,
 } from "@/lib/api/procurement";
-import { formatTimestamp } from "@/lib/labels";
+import { listPolicyGrounding, listResolutionPlans } from "@/lib/api/workflow";
+import { formatFinancialImpact, formatTimestamp, invoiceReconciliationLabel, readableLabel } from "@/lib/labels";
 
 function Meta({ label, value }: { label: string; value: string }) {
   return (
@@ -184,12 +185,25 @@ export function InvoiceDetailPage({ id }: { id: string }) {
             <div>
               <h1 className="text-2xl font-semibold text-ink">{invoice.invoice_number}</h1>
               <div className="mt-3"><EnumBadge value={invoice.status} kind="status" /></div>
+              <p className="mt-3 text-sm text-ink">{invoiceReconciliationLabel(invoice.status)}</p>
               <p className="mt-3 text-sm text-ink-muted">
-                Header amounts are stored on the invoice. They are not summed from lines in the browser.
+                Header amounts are stored on this invoice. Matching compares this invoice with its
+                purchase order and goods receipts. Other invoices are not added into the quantity.
               </p>
             </div>
             <dl className="grid gap-4 rounded-md border border-line bg-surface p-5 sm:grid-cols-2">
               <Meta label="Vendor" value={vendor?.name ?? "Vendor was not loaded"} />
+              <Meta label="Currency" value={invoice.currency} />
+              <Meta
+                label="Entry"
+                value={
+                  invoice.entry_origin === "manual"
+                    ? "Manual entry"
+                    : invoice.entry_origin === "promotion"
+                      ? "Promoted from a reviewed document"
+                      : "Origin not recorded"
+                }
+              />
               <Meta label="Invoice date" value={invoice.invoice_date} />
               <Meta label="Subtotal" value={`${invoice.subtotal} ${invoice.currency}`} />
               <Meta label="Tax amount" value={`${invoice.tax_amount} ${invoice.currency}`} />
@@ -221,7 +235,9 @@ export function InvoiceDetailPage({ id }: { id: string }) {
                 <ul className="space-y-1">
                   {exceptions.items.map((item) => (
                     <li key={item.id}>
-                      <Link className="text-brand underline" href={`/reconciliation/${item.id}`}>{item.exception_type}</Link>
+                      <Link className="text-brand underline" href={`/reconciliation/${item.id}`}>
+                        {readableLabel(item.exception_type)} · {item.status}
+                      </Link>
                     </li>
                   ))}
                 </ul>
@@ -235,17 +251,31 @@ export function InvoiceDetailPage({ id }: { id: string }) {
 }
 
 export function ExceptionDetailPage({ id }: { id: string }) {
-  const state = useResource(id, (signal) => getException(id, signal), "Reconciliation exception");
+  const state = useResource(
+    id,
+    async (signal) => {
+      const item = await getException(id, signal);
+      const [grounding, plans] = await Promise.all([
+        loadAside(listPolicyGrounding(id, signal), "Policy explanations"),
+        loadAside(
+          listResolutionPlans({ reconciliation_exception_id: id, limit: 10 }, signal),
+          "Resolution plans",
+        ),
+      ]);
+      return { item, grounding, plans };
+    },
+    "Reconciliation exception",
+  );
   return (
     <div className="mx-auto max-w-4xl space-y-5">
       <RecordState state={state} loadingTitle="Loading reconciliation exception" empty={null}>
-        {(item) => (
+        {({ item, grounding, plans }) => (
           <>
             <div>
               <p className="text-xs font-medium tracking-wide text-ink-muted uppercase">
                 Deterministic reconciliation fact
               </p>
-              <h1 className="mt-1 text-2xl font-semibold text-ink">{item.exception_type}</h1>
+              <h1 className="mt-1 text-2xl font-semibold text-ink">{readableLabel(item.exception_type)}</h1>
               <p className="mt-3 text-sm leading-6 text-ink">{item.message}</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <EnumBadge value={item.severity} kind="severity" />
@@ -253,6 +283,10 @@ export function ExceptionDetailPage({ id }: { id: string }) {
               </div>
             </div>
             <dl className="grid gap-4 rounded-md border border-line bg-surface p-5 sm:grid-cols-2">
+              <Meta
+                label="Financial impact"
+                value={formatFinancialImpact(item.financial_impact_amount, item.financial_impact_currency)}
+              />
               <Meta label="Created" value={formatTimestamp(item.created_at)} />
               <Meta label="Resolved at" value={item.resolved_at ? formatTimestamp(item.resolved_at) : "Not resolved"} />
             </dl>
@@ -264,6 +298,65 @@ export function ExceptionDetailPage({ id }: { id: string }) {
               </ul>
             </Related>
             <EvidencePanel evidence={item.evidence} />
+            <Related title="Policy explanations">
+              <p className="mb-2 text-ink-muted">
+                These rows are stored explanations. This page does not generate one. Reconciliation
+                evidence above stays separate from this text.
+              </p>
+              {grounding.error ? (
+                grounding.error
+              ) : !grounding.value || grounding.value.items.length === 0 ? (
+                "No policy explanation is stored. Missing evidence is not the same as an explanation that found no applicable policy."
+              ) : (
+                <ul className="space-y-3">
+                  {grounding.value.items.map((row) => (
+                    <li key={row.id}>
+                      <p>
+                        {row.status}: {row.conclusion}
+                      </p>
+                      <p className="mt-1">{row.explanation}</p>
+                      {row.limitations ? <p className="mt-1 text-ink-muted">{row.limitations}</p> : null}
+                      {row.citations.length === 0 ? (
+                        <p className="mt-1 text-ink-muted">No supporting citations were stored.</p>
+                      ) : (
+                        <ul className="mt-2 space-y-2">
+                          {row.citations.map((citation, index) => (
+                            <li key={citation.chunk_id ?? `${row.id}-${index}`}>
+                              {citation.section_title || citation.section_id || "Untitled section"}
+                              {citation.excerpt || citation.content
+                                ? `: ${citation.excerpt || citation.content}`
+                                : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-3">
+                <Link className="text-brand underline" href={`/exceptions/${item.id}`}>
+                  Open the exception workspace to request an explanation or plan
+                </Link>
+              </p>
+            </Related>
+            <Related title="Resolution plans">
+              {plans.error ? (
+                plans.error
+              ) : !plans.value || plans.value.items.length === 0 ? (
+                "No resolution plan is stored."
+              ) : (
+                <ul className="space-y-2">
+                  {plans.value.items.map((row) => (
+                    <li key={row.id}>
+                      <Link className="text-brand underline" href={`/resolution/${row.id}`}>
+                        {row.status}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Related>
           </>
         )}
       </RecordState>

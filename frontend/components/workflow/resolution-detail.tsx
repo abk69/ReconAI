@@ -53,7 +53,6 @@ export function ResolutionDetail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reviewer, setReviewer] = useState("");
   const [comment, setComment] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState("");
 
@@ -68,17 +67,12 @@ export function ResolutionDetail({ id }: { id: string }) {
     if (!action || !dialog) {
       return;
     }
-    if ((dialog === "approve" || dialog === "reject") && reviewer.trim().length === 0) {
-      setError("Enter a reviewer before recording this decision.");
-      return;
-    }
     setBusy(true);
     setNotice(null);
     setError(null);
     try {
       if (dialog === "approve") {
         const result = await approveProposedAction(id, action.id, {
-          reviewer,
           comment: comment || undefined,
           idempotency_key: idempotencyKey,
         });
@@ -87,7 +81,6 @@ export function ResolutionDetail({ id }: { id: string }) {
         );
       } else if (dialog === "reject") {
         const result = await rejectProposedAction(id, action.id, {
-          reviewer,
           comment: comment || undefined,
           idempotency_key: idempotencyKey,
         });
@@ -124,7 +117,9 @@ export function ResolutionDetail({ id }: { id: string }) {
                 <h1 className="mt-1 text-2xl font-semibold">Resolution plan</h1>
                 <p className="mt-2 text-sm leading-6 text-ink-muted">
                   A model or system proposed this plan. Human approval is the authorization boundary.
-                  The interface does not treat the proposal as a decision to execute.
+                  The interface does not treat the proposal as a decision to execute. The person who
+                  approves a consequential action must be a different signed-in user from the person
+                  who executes it.
                 </p>
                 <div className="mt-3">
                   <EnumBadge value={plan.status} kind="status" />
@@ -263,6 +258,7 @@ export function ResolutionDetail({ id }: { id: string }) {
                       <li key={row.id} className="border-t border-line pt-3 text-sm">
                         <EnumBadge value={row.decision} kind="status" />
                         <p className="mt-2">Reviewer {row.reviewer}</p>
+                        <p>Signed-in approver {row.actor_user_id ?? "Not stored"}</p>
                         <p>{row.reason ?? "No reason stored"}</p>
                         <p className="text-ink-muted">{formatTimestamp(row.decided_at)}</p>
                       </li>
@@ -294,6 +290,10 @@ export function ResolutionDetail({ id }: { id: string }) {
                           <div>
                             <dt className="text-xs uppercase text-ink-muted">Completed</dt>
                             <dd>{row.completed_at ? formatTimestamp(row.completed_at) : "Not completed"}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-xs uppercase text-ink-muted">Signed-in executor</dt>
+                            <dd>{row.actor_user_id ?? "Not stored"}</dd>
                           </div>
                         </dl>
                         {row.error_code || row.error_message ? (
@@ -358,7 +358,7 @@ export function ResolutionDetail({ id }: { id: string }) {
                 onCancel={() => setDialog(null)}
                 onConfirm={() => void submit()}
               >
-                <ReviewerFields reviewer={reviewer} comment={comment} onReviewer={setReviewer} onComment={setComment} required />
+                <ReviewerFields comment={comment} onComment={setComment} />
               </ConfirmDialog>
               <ConfirmDialog
                 open={dialog === "reject" && action !== null}
@@ -373,14 +373,14 @@ export function ResolutionDetail({ id }: { id: string }) {
                 onCancel={() => setDialog(null)}
                 onConfirm={() => void submit()}
               >
-                <ReviewerFields reviewer={reviewer} comment={comment} onReviewer={setReviewer} onComment={setComment} required />
+                <ReviewerFields comment={comment} onComment={setComment} />
               </ConfirmDialog>
               <ConfirmDialog
                 open={dialog === "execute" && action !== null}
                 title="Execute this approved action?"
                 description={
                   action
-                    ? `Action type: ${action.action_type}. Approval state: ${action.status}. The backend will use the stored parameters below. This screen does not change them.`
+                    ? `Action type: ${action.action_type}. Approval state: ${action.status}. The backend uses the stored parameters. A different signed-in user must execute an action you approved.`
                     : ""
                 }
                 confirmLabel="Execute approved action"
@@ -404,29 +404,17 @@ export function ResolutionDetail({ id }: { id: string }) {
 }
 
 function ReviewerFields({
-  reviewer,
   comment,
-  onReviewer,
   onComment,
-  required,
 }: {
-  reviewer: string;
   comment: string;
-  onReviewer: (value: string) => void;
   onComment: (value: string) => void;
-  required?: boolean;
 }) {
   return (
     <div className="mt-4 grid gap-3">
-      <label className="flex flex-col gap-1 text-xs text-ink-muted">
-        Reviewer
-        <input
-          required={required}
-          className="rounded-md border border-line px-2 py-2 text-sm text-ink"
-          value={reviewer}
-          onChange={(event) => onReviewer(event.target.value)}
-        />
-      </label>
+      <p className="text-xs text-ink-muted">
+        The signed-in account is recorded. The same account cannot execute this action.
+      </p>
       <label className="flex flex-col gap-1 text-xs text-ink-muted">
         Reason
         <textarea

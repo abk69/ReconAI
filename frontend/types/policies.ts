@@ -53,6 +53,9 @@ export type PolicyChunk = {
   content_hash: string;
   source_filename: string | null;
   page_number: number | null;
+  embedding_model: string | null;
+  embedding_content_hash: string | null;
+  embedded_at: string | null;
   created_at: string;
   updated_at: string;
 };

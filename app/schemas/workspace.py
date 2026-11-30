@@ -100,6 +100,8 @@ class ReconciliationExceptionDetail(ReconciliationExceptionListItem):
     source_document_ids: list[Any]
     evidence: dict[str, Any]
     resolved_at: datetime | None
+    financial_impact_amount: Decimal | None = None
+    financial_impact_currency: str | None = None
 
 
 class PolicyGroundingRead(BaseModel):

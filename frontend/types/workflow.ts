@@ -154,6 +154,7 @@ export type ActionApproval = {
   decided_at: string;
   created_at: string;
   idempotency_key: string | null;
+  actor_user_id: string | null;
 };
 
 export type ActionExecution = {
@@ -167,6 +168,7 @@ export type ActionExecution = {
   error_code: string | null;
   error_message: string | null;
   created_at: string;
+  actor_user_id: string | null;
 };
 
 export type AuditEvent = {

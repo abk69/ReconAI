@@ -1,21 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { FilterBar, useListQuery } from "@/components/procurement/filters";
 import { RecordState } from "@/components/procurement/record-state";
-import { useResource } from "@/components/procurement/use-resource";
+import { resourceError, useResource } from "@/components/procurement/use-resource";
 import { DataTable } from "@/components/ui/data-table";
 import { EnumBadge } from "@/components/ui/enum-badge";
 import { LoadingState } from "@/components/ui/state";
 import {
+  createAnomalyScan,
   getAnomalySummary,
   getAnomalyTrends,
   listAnomalies,
   listRiskProfiles,
   listScans,
+  runAnomalyScan,
 } from "@/lib/api/risk";
 import { formatTimestamp } from "@/lib/labels";
 
@@ -118,6 +120,11 @@ function RiskOverviewBody() {
   const startDate = params.get("start_date") ?? "";
   const endDate = params.get("end_date") ?? "";
   const cursor = params.get("cursor") ?? "";
+  const [scanGeneration, setScanGeneration] = useState(0);
+  const [scanType, setScanType] = useState<"INVOICE" | "VENDOR" | "EXCEPTION" | "FULL">("INVOICE");
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
 
   const profiles = useResource(
     `profiles:${entityType}:${riskBand}:${profileOffset}`,
@@ -172,7 +179,11 @@ function RiskOverviewBody() {
     (signal) => getAnomalyTrends({ period: "daily", start_date: startDate, end_date: endDate }, signal),
     "Anomaly trends",
   );
-  const scans = useResource("scans", (signal) => listScans({ limit: 10 }, signal), "Scan jobs");
+  const scans = useResource(
+    `scans:${scanGeneration}`,
+    (signal) => listScans({ limit: 10 }, signal),
+    "Scan jobs",
+  );
 
   function setBand(band: string) {
     const next = new URLSearchParams(params.toString());
@@ -450,7 +461,63 @@ function RiskOverviewBody() {
 
       <section className="space-y-3">
         <h2 className="text-lg font-semibold">Scan jobs</h2>
-        <p className="text-sm text-ink-muted">Stored scan status. This page does not start a scan.</p>
+        <p className="text-sm leading-6 text-ink-muted">
+          Stored scan status. Opening this page does not start a scan. A completed scan records
+          anomaly signals. It does not label a vendor or invoice as fraudulent.
+        </p>
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (scanBusy) return;
+            setScanBusy(true);
+            setScanMessage(null);
+            setScanError(null);
+            void createAnomalyScan({ scan_type: scanType })
+              .then(async (created) => {
+                const ran = await runAnomalyScan(created.scan_id);
+                setScanMessage(
+                  `${created.reused_existing ? "Reused" : "Created"} scan ${created.scan_id}. Status ${ran.status}. Anomalies ${ran.anomaly_count}.`,
+                );
+                setScanGeneration((value) => value + 1);
+              })
+              .catch((error: unknown) => setScanError(resourceError(error, "Anomaly scan")))
+              .finally(() => setScanBusy(false));
+          }}
+        >
+          <label className="flex flex-col gap-1 text-xs text-ink-muted">
+            Scan type
+            <select
+              className="min-h-10 rounded-md border border-line bg-surface px-2 py-2 text-sm text-ink"
+              value={scanType}
+              onChange={(event) =>
+                setScanType(event.target.value as "INVOICE" | "VENDOR" | "EXCEPTION" | "FULL")
+              }
+            >
+              <option value="INVOICE">INVOICE</option>
+              <option value="VENDOR">VENDOR</option>
+              <option value="EXCEPTION">EXCEPTION</option>
+              <option value="FULL">FULL</option>
+            </select>
+          </label>
+          <button
+            type="submit"
+            className="min-h-10 rounded-md bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
+            disabled={scanBusy}
+          >
+            {scanBusy ? "Running scan." : "Run scan"}
+          </button>
+        </form>
+        {scanMessage ? (
+          <p className="text-sm" role="status">
+            {scanMessage}
+          </p>
+        ) : null}
+        {scanError ? (
+          <p className="text-sm" role="alert">
+            {scanError}
+          </p>
+        ) : null}
         <RecordState state={scans} loadingTitle="Loading scan jobs" empty={null}>
           {(data) =>
             data.total === 0 ? (

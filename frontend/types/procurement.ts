@@ -105,6 +105,8 @@ export type InvoiceDetail = {
   tax_amount: string;
   total_amount: string;
   lines: InvoiceLine[];
+  entry_origin: string | null;
+  created_by_user_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -172,4 +174,6 @@ export type ExceptionDetail = ExceptionListItem & {
   source_document_ids: string[];
   evidence: Record<string, unknown>;
   resolved_at: string | null;
+  financial_impact_amount: string | null;
+  financial_impact_currency: string | null;
 };

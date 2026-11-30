@@ -89,22 +89,70 @@ def get_stored_risk_profile(
     )
 
 
+def _stored_profile(
+    session: Session,
+    *,
+    entity_type: RiskEntityType,
+    entity_id: UUID,
+    as_of: date | None,
+) -> RiskProfileResponse:
+    """Read a stored profile. This does not calculate or write."""
+    if not entity_exists(session, entity_type.value, entity_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{entity_type.value} {entity_id} was not found.",
+        )
+    row = RiskService(session).get_latest_profile(
+        entity_type=entity_type,
+        entity_id=entity_id,
+        as_of=as_of,
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No stored risk profile. Refresh the profile explicitly.",
+        )
+    return _to_response(row)
+
+
+def _refresh_profile(
+    session: Session,
+    *,
+    entity_type: RiskEntityType,
+    entity_id: UUID,
+    as_of: date | None,
+) -> RiskProfileResponse:
+    try:
+        row = RiskService(session).get_or_calculate(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            as_of=as_of,
+        )
+    except RiskNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _to_response(row)
+
+
 @router.get("/vendors/{vendor_id}", response_model=RiskProfileResponse)
 def get_vendor_risk(
     vendor_id: UUID,
     session: DbSession,
     as_of: Annotated[date | None, Query()] = None,
 ) -> RiskProfileResponse:
-    service = RiskService(session)
-    try:
-        row = service.get_or_calculate(
-            entity_type=RiskEntityType.VENDOR,
-            entity_id=vendor_id,
-            as_of=as_of,
-        )
-    except RiskNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return _to_response(row)
+    return _stored_profile(
+        session, entity_type=RiskEntityType.VENDOR, entity_id=vendor_id, as_of=as_of
+    )
+
+
+@router.post("/vendors/{vendor_id}/refresh", response_model=RiskProfileResponse)
+def refresh_vendor_risk(
+    vendor_id: UUID,
+    session: DbSession,
+    as_of: Annotated[date | None, Query()] = None,
+) -> RiskProfileResponse:
+    return _refresh_profile(
+        session, entity_type=RiskEntityType.VENDOR, entity_id=vendor_id, as_of=as_of
+    )
 
 
 @router.get("/invoices/{invoice_id}", response_model=RiskProfileResponse)
@@ -113,16 +161,20 @@ def get_invoice_risk(
     session: DbSession,
     as_of: Annotated[date | None, Query()] = None,
 ) -> RiskProfileResponse:
-    service = RiskService(session)
-    try:
-        row = service.get_or_calculate(
-            entity_type=RiskEntityType.INVOICE,
-            entity_id=invoice_id,
-            as_of=as_of,
-        )
-    except RiskNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return _to_response(row)
+    return _stored_profile(
+        session, entity_type=RiskEntityType.INVOICE, entity_id=invoice_id, as_of=as_of
+    )
+
+
+@router.post("/invoices/{invoice_id}/refresh", response_model=RiskProfileResponse)
+def refresh_invoice_risk(
+    invoice_id: UUID,
+    session: DbSession,
+    as_of: Annotated[date | None, Query()] = None,
+) -> RiskProfileResponse:
+    return _refresh_profile(
+        session, entity_type=RiskEntityType.INVOICE, entity_id=invoice_id, as_of=as_of
+    )
 
 
 @router.get(
@@ -134,13 +186,26 @@ def get_po_risk(
     session: DbSession,
     as_of: Annotated[date | None, Query()] = None,
 ) -> RiskProfileResponse:
-    service = RiskService(session)
-    try:
-        row = service.get_or_calculate(
-            entity_type=RiskEntityType.PURCHASE_ORDER,
-            entity_id=purchase_order_id,
-            as_of=as_of,
-        )
-    except RiskNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return _to_response(row)
+    return _stored_profile(
+        session,
+        entity_type=RiskEntityType.PURCHASE_ORDER,
+        entity_id=purchase_order_id,
+        as_of=as_of,
+    )
+
+
+@router.post(
+    "/purchase-orders/{purchase_order_id}/refresh",
+    response_model=RiskProfileResponse,
+)
+def refresh_po_risk(
+    purchase_order_id: UUID,
+    session: DbSession,
+    as_of: Annotated[date | None, Query()] = None,
+) -> RiskProfileResponse:
+    return _refresh_profile(
+        session,
+        entity_type=RiskEntityType.PURCHASE_ORDER,
+        entity_id=purchase_order_id,
+        as_of=as_of,
+    )

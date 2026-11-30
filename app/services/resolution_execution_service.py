@@ -23,6 +23,7 @@ from app.db.models import (
     ResolutionPlan,
 )
 from app.domain.enums import (
+    ApprovalDecision,
     ExecutionStatus,
     ProposedActionStatus,
     ResolutionAuditActorType,
@@ -90,6 +91,7 @@ class ResolutionExecutionService:
         action_id: UUID,
         *,
         idempotency_key: str,
+        executor_user_id: UUID | None = None,
         commit: bool = True,
     ) -> ActionExecution:
         """Run one registered handler under guardrails + savepoint + locking.
@@ -183,12 +185,15 @@ class ResolutionExecutionService:
                     self._session.commit()
             raise ResolutionExecutionValidationError(str(exc)) from exc
 
+        self._assert_different_executor(action, executor_user_id)
+
         now = datetime.now(UTC)
         execution = ActionExecution(
             proposed_action_id=action.id,
             execution_status=ExecutionStatus.PENDING.value,
             idempotency_key=key,
             tenant_id=plan.tenant_id,
+            actor_user_id=executor_user_id,
         )
         try:
             with self._session.begin_nested():
@@ -428,6 +433,41 @@ class ResolutionExecutionService:
                 return
             raise ResolutionExecutionValidationError(str(exc)) from exc
         plan.status = desired.value
+
+    @staticmethod
+    def _assert_different_executor(
+        action: ProposedAction,
+        executor_user_id: UUID | None,
+    ) -> None:
+        """The account that approved a consequential action cannot execute it."""
+        approved = [
+            row for row in action.approvals if row.decision == ApprovalDecision.APPROVED.value
+        ]
+        if not approved:
+            return
+        latest = max(
+            approved,
+            key=lambda row: (
+                row.created_at or datetime.min.replace(tzinfo=UTC),
+                row.decided_at or datetime.min.replace(tzinfo=UTC),
+                str(row.id),
+            ),
+        )
+        approver_id = latest.actor_user_id
+        if executor_user_id is None:
+            if approver_id is not None:
+                raise ResolutionExecutionValidationError(
+                    "Execution requires the authenticated executor."
+                )
+            return
+        if approver_id is None:
+            raise ResolutionExecutionValidationError(
+                "This approval has no authenticated approver, so it cannot be executed."
+            )
+        if approver_id == executor_user_id:
+            raise ResolutionExecutionValidationError(
+                "The approver and the executor must be different users."
+            )
 
     @staticmethod
     def _restore_exception_status(

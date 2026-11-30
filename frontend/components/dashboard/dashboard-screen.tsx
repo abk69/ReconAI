@@ -6,6 +6,7 @@ import {
   ActivityPanel,
   DocumentsPanel,
   ExceptionsPanel,
+  ExecutiveAnalytics,
   KpiRow,
   ReconciliationPanel,
   ReviewPanel,
@@ -80,7 +81,8 @@ export function DashboardScreen() {
           </h1>
           <p className="mt-4 max-w-2xl text-base leading-7 text-ink-muted">
             Documents, reconciliation exceptions, policy evidence, and risk signals from persisted
-            records. Counts come from the API. This page does not calculate financial totals.
+            records. Counts, match rate, and currency totals come from the API. This page does not
+            calculate financial totals.
           </p>
           {state.kind === "ready" ? (
             <p className="mt-2 text-xs text-ink-muted">
@@ -112,6 +114,7 @@ export function DashboardScreen() {
       {summary ? (
         <>
           <KpiRow summary={summary} />
+          <ExecutiveAnalytics summary={summary} />
           <div>
             <ExceptionsPanel summary={summary} />
             <div className="mt-10 grid gap-x-16 lg:grid-cols-2">

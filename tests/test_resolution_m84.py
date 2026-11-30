@@ -629,7 +629,7 @@ def test_api_approve_and_reject(api_client: TestClient, db_session: Session) -> 
     assert body["action_status"] == ProposedActionStatus.APPROVED.value
     assert body["plan_status"] == ResolutionPlanStatus.APPROVED.value
     assert body["decision"] == ApprovalDecision.APPROVED.value
-    assert body["reviewer"] == "reviewer@example.com"
+    assert body["reviewer"] == "test-admin@example.com"
     assert body["comment"] == "Reviewed exception and supporting evidence."
     assert body["approval_id"]
     assert body["decided_at"]
@@ -665,7 +665,7 @@ def test_api_approve_and_reject(api_client: TestClient, db_session: Session) -> 
     assert reject.json()["plan_status"] == ResolutionPlanStatus.REJECTED.value
 
 
-def test_api_blank_reviewer_validation(api_client: TestClient, db_session: Session) -> None:
+def test_api_ignores_supplied_reviewer(api_client: TestClient, db_session: Session) -> None:
     _, plan = _plan_with_actions(
         db_session,
         action_specs=[
@@ -681,7 +681,8 @@ def test_api_blank_reviewer_validation(api_client: TestClient, db_session: Sessi
         f"/resolution-plans/{plan.id}/actions/{action_id}/approve",
         json={"reviewer": "   ", "comment": "x"},
     )
-    assert resp.status_code == 422
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["reviewer"] == "test-admin@example.com"
 
 
 def test_api_wrong_plan_action_ownership(api_client: TestClient, db_session: Session) -> None:

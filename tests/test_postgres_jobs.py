@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
@@ -28,9 +28,22 @@ _SIDE_DB = "reconai_v15_worker_check"
 
 
 def _require_postgres_url() -> str:
+    """Accept the isolated port 5433 URL, or an explicit CI/local opt-in.
+
+    The demo database is also PostgreSQL on port 5432. These tests create and
+    drop a side database, so a 5432 URL is not enough on its own.
+    """
     url = os.environ.get("DATABASE_URL", "")
-    if not url.startswith("postgresql") or ":5433/" not in url:
-        pytest.skip("DATABASE_URL is not the isolated PostgreSQL instance on port 5433")
+    opted_in = os.environ.get("RECONAI_POSTGRES_TESTS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if not url.startswith("postgresql") or (not opted_in and ":5433/" not in url):
+        pytest.skip(
+            "Job tests need PostgreSQL with RECONAI_POSTGRES_TESTS=1 "
+            "or an isolated DATABASE_URL on port 5433"
+        )
     return url
 
 
@@ -244,3 +257,56 @@ def test_postgres_permanent_failure_is_not_reclaimed(
         assert JobService(session).claim("permanent-worker") is None
     finally:
         _close(session)
+
+
+def test_postgres_concurrent_enqueue_keeps_one_active_job(
+    postgres_factory: sessionmaker[Session],
+) -> None:
+    tenant_id = uuid4()
+    resource_id = uuid4()
+    setup = postgres_factory()
+    token = set_tenant_id(tenant_id)
+    setup.add(Tenant(id=tenant_id, name="enqueue"))
+    setup.commit()
+    reset_tenant_id(token)
+    setup.close()
+
+    barrier = Barrier(2)
+    found: list[str] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        session = postgres_factory()
+        worker_token = set_tenant_id(tenant_id)
+        try:
+            barrier.wait(timeout=5)
+            job, _reused = JobService(session).enqueue(
+                job_type=JobType.DOCUMENT_UNDERSTAND,
+                resource_type="document",
+                resource_id=resource_id,
+            )
+            found.append(str(job.id))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            reset_tenant_id(worker_token)
+            session.close()
+
+    threads = [Thread(target=worker) for _index in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+
+    assert errors == []
+    assert len(found) == 2
+    assert found[0] == found[1]
+    check = postgres_factory()
+    try:
+        rows = check.scalars(
+            select(ProcessingJob).where(ProcessingJob.resource_id == resource_id)
+        ).all()
+        assert len(rows) == 1
+        assert rows[0].status == JobStatus.QUEUED.value
+    finally:
+        check.close()

@@ -21,4 +21,4 @@ def test_migrated_postgres_answers_and_is_at_head() -> None:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
     finally:
         engine.dispose()
-    assert revision == "0020_worker_heartbeats"
+    assert revision == "0022_executive_analytics"

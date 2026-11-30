@@ -36,12 +36,21 @@ function Panel({
   );
 }
 
+function formatKpi(value: number | string): string {
+  if (typeof value === "number") {
+    return String(value).padStart(2, "0");
+  }
+  return value;
+}
+
 export function KpiRow({ summary }: { summary: DashboardSummary }) {
+  const population = summary.invoice_population;
+  const matchRate = population.match_rate == null ? "—" : `${population.match_rate}%`;
   const cards = [
     {
-      label: "Documents",
-      value: summary.documents.total,
-      detail: "Persisted document records",
+      label: "Match rate",
+      value: matchRate,
+      detail: "Matched invoices divided by matched plus exception. Received invoices are excluded.",
       icon: FileText,
     },
     {
@@ -51,9 +60,9 @@ export function KpiRow({ summary }: { summary: DashboardSummary }) {
       icon: AlertTriangle,
     },
     {
-      label: "High / critical risk",
-      value: summary.high_or_critical_risk_count,
-      detail: "Latest persisted risk profile per entity",
+      label: "Received invoices",
+      value: population.received_count,
+      detail: "Authoritative invoices that have not been reconciled",
       icon: Shield,
     },
     {
@@ -74,7 +83,7 @@ export function KpiRow({ summary }: { summary: DashboardSummary }) {
           {primary.label}
         </p>
         <p className="mt-3 text-7xl font-semibold tracking-tight tabular-nums text-ink">
-          {String(primary.value).padStart(2, "0")}
+          {formatKpi(primary.value)}
         </p>
         <p className="mt-2 max-w-sm text-sm leading-6 text-ink-muted">{primary.detail}</p>
       </div>
@@ -82,7 +91,7 @@ export function KpiRow({ summary }: { summary: DashboardSummary }) {
         {rest.map((card) => (
           <li key={card.label} className="flex items-baseline justify-between gap-4 py-3">
             <span className="text-[11px] font-medium tracking-[0.14em] text-ink-faint uppercase">{card.label}</span>
-            <span className="text-2xl font-semibold tabular-nums text-ink">{String(card.value).padStart(2, "0")}</span>
+            <span className="text-2xl font-semibold tabular-nums text-ink">{formatKpi(card.value)}</span>
           </li>
         ))}
       </ul>
@@ -200,9 +209,26 @@ export function DocumentsPanel({ summary }: { summary: DashboardSummary }) {
   );
 }
 
+function secondsLabel(value: string | null, sampleCount: number): string {
+  if (value == null || sampleCount === 0) {
+    return "Not calculated";
+  }
+  return `${value} seconds · ${sampleCount} ${sampleCount === 1 ? "job" : "jobs"}`;
+}
+
 export function ReviewPanel({ summary }: { summary: DashboardSummary }) {
+  const age = summary.review_age;
   return (
     <Panel id="review-heading" title="Human review" note={summary.review_note}>
+      <p className="mb-3 text-sm text-ink">
+        Open review tasks {age.open_count}
+        <span className="mx-2 text-ink-muted">·</span>
+        0–2 days {age.days_0_to_2}
+        <span className="mx-2 text-ink-muted">·</span>
+        3–7 days {age.days_3_to_7}
+        <span className="mx-2 text-ink-muted">·</span>
+        8+ days {age.days_8_plus}
+      </p>
       <CountBars
         counts={summary.review_tasks}
         emptyLabel="No review tasks have been recorded."
@@ -254,5 +280,136 @@ export function ActivityPanel({ summary }: { summary: DashboardSummary }) {
         </ul>
       )}
     </Panel>
+  );
+}
+
+export function ExecutiveAnalytics({ summary }: { summary: DashboardSummary }) {
+  const population = summary.invoice_population;
+  const latency = summary.job_latency;
+  return (
+    <>
+      <Panel id="invoice-population-heading" title="Authoritative invoices" note={summary.reconciliation_note}>
+        <p className="text-sm text-ink">
+          Matched {population.matched_count}
+          <span className="mx-2 text-ink-muted">·</span>
+          Exception {population.exception_count}
+          <span className="mx-2 text-ink-muted">·</span>
+          Received {population.received_count}
+        </p>
+        <p className="mt-2 text-sm text-ink-muted">
+          {population.match_rate == null
+            ? "Match rate is not calculated. No invoice is matched or in exception."
+            : `Match rate ${population.match_rate}%.`}
+        </p>
+        <div className="mt-4">
+          <CountBars counts={summary.invoices} emptyLabel="No authoritative invoices have been recorded." />
+        </div>
+      </Panel>
+      <Panel id="monthly-totals-heading" title="Invoice totals by month" note={summary.monthly_total_note}>
+        {summary.monthly_invoice_totals.length === 0 ? (
+          <EmptyState
+            title="No invoice totals in this window"
+            description="Authoritative invoices with a stored date and currency in the trailing 12 months will appear here."
+          />
+        ) : (
+          <ul>
+            {summary.monthly_invoice_totals.map((row) => (
+              <li
+                key={`${row.month}-${row.currency}`}
+                className="flex flex-wrap justify-between gap-3 border-b border-white/8 py-3 text-sm"
+              >
+                <span className="text-ink">
+                  {row.month} · {row.currency}
+                </span>
+                <span className="tabular-nums text-ink">
+                  {row.total_amount} · {row.invoice_count}{" "}
+                  {row.invoice_count === 1 ? "invoice" : "invoices"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+      <Panel id="exception-breakdown-heading" title="Exceptions by type" note={summary.impact_note}>
+        {summary.exception_breakdown.length === 0 ? (
+          <EmptyState
+            title="No exceptions recorded"
+            description="Exception categories appear after reconciliation stores them."
+          />
+        ) : (
+          <ul>
+            {summary.exception_breakdown.map((row) => (
+              <li key={`${row.exception_type}-${row.severity}`} className="border-b border-white/8 py-3 text-sm">
+                <span className="text-ink">{readableLabel(row.exception_type)}</span>
+                <span className="ml-2">
+                  <EnumBadge value={row.severity} kind="severity" />
+                </span>
+                <p className="mt-1 text-ink-muted">
+                  Open {row.open_count}
+                  <span className="mx-2">·</span>
+                  Resolved {row.resolved_count}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        {summary.open_exception_impact.length === 0 ? (
+          <p className="mt-4 text-sm text-ink-muted">
+            No calculated financial impact is stored for open exceptions.
+          </p>
+        ) : (
+          <ul className="mt-4">
+            {summary.open_exception_impact.map((row) => (
+              <li key={row.currency} className="text-sm text-ink">
+                {row.amount} {row.currency}
+                <span className="ml-2 text-ink-muted">
+                  across {row.exception_count} open {row.exception_count === 1 ? "exception" : "exceptions"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+      <Panel id="jobs-heading" title="Processing jobs" note={summary.job_latency_note}>
+        <CountBars counts={summary.processing_jobs} emptyLabel="No processing jobs have been recorded." />
+        <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+          <div>
+            <dt className="text-xs uppercase text-ink-muted">Queue wait</dt>
+            <dd className="mt-1 text-ink">
+              {secondsLabel(latency.median_queue_wait_seconds, latency.queue_wait_sample_count)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase text-ink-muted">Processing</dt>
+            <dd className="mt-1 text-ink">
+              {secondsLabel(latency.median_processing_seconds, latency.processing_sample_count)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase text-ink-muted">End to end</dt>
+            <dd className="mt-1 text-ink">
+              {secondsLabel(latency.median_end_to_end_seconds, latency.end_to_end_sample_count)}
+            </dd>
+          </div>
+        </dl>
+      </Panel>
+      <Panel id="resolution-heading" title="Resolution and policy" note={summary.policy_note}>
+        <h3 className="text-sm font-medium text-ink">Resolution plans</h3>
+        <div className="mt-2">
+          <CountBars counts={summary.resolution_plans} emptyLabel="No resolution plans have been stored." />
+        </div>
+        <h3 className="mt-5 text-sm font-medium text-ink">Action executions</h3>
+        <div className="mt-2">
+          <CountBars counts={summary.action_executions} emptyLabel="No action executions have been stored." />
+        </div>
+        <h3 className="mt-5 text-sm font-medium text-ink">Policy explanations</h3>
+        <div className="mt-2">
+          <CountBars
+            counts={summary.policy_explanations}
+            emptyLabel="No policy explanations have been stored."
+          />
+        </div>
+      </Panel>
+    </>
   );
 }

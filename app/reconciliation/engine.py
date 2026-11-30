@@ -291,6 +291,7 @@ def reconcile(payload: ReconciliationInput) -> ReconciliationResult:
                     invoice_line_ids=invoice_lines_by_po_line.get(po_line.id, []),
                     invoice_id=invoice.id,
                     goods_receipt_ids=grn_ids,
+                    invoice_currency=invoice.currency,
                     config=config,
                 )
             )

@@ -8,6 +8,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from app.api.deps import get_principal
 from app.core.observability import log_application_error, log_request
 from app.core.request_context import (
     REQUEST_ID_HEADER,
@@ -16,14 +17,20 @@ from app.core.request_context import (
     set_request_id,
 )
 from app.db.session import get_session_factory
-from app.db.tenant_filter import reset_tenant_id, set_tenant_id
-from app.identity.service import SESSION_COOKIE, AuthService
+from app.db.tenant_filter import (
+    begin_request_scope,
+    end_request_scope,
+    reset_tenant_id,
+    set_tenant_id,
+)
+from app.identity.service import SESSION_COOKIE, AuthService, Principal
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
         request_id = resolve_request_id(request.headers.get(REQUEST_ID_HEADER))
         token = set_request_id(request_id)
+        scope_token = begin_request_scope()
         tenant_token = _bind_tenant(request)
         started = perf_counter()
         try:
@@ -46,6 +53,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         finally:
             if tenant_token is not None:
                 reset_tenant_id(tenant_token)
+            end_request_scope(scope_token)
             reset_request_id(token)
 
 
@@ -56,14 +64,24 @@ def _bind_tenant(request: Request):
     a ContextVar set only inside that dependency is not visible to queries.
     """
     raw = request.cookies.get(SESSION_COOKIE)
-    if not raw:
+    if raw:
+        session = get_session_factory()()
+        try:
+            principal = AuthService(session).principal_for_token(raw)
+        finally:
+            session.close()
+        if principal is None:
+            return None
+        request.state.principal = principal
+        return set_tenant_id(principal.tenant_id)
+    # The test suite substitutes the principal. Bind that tenant here, in the
+    # request task, so the endpoint thread sees it. A missing principal still
+    # fails closed because the request scope is already open.
+    override = request.app.dependency_overrides.get(get_principal)
+    if override is None:
         return None
-    session = get_session_factory()()
-    try:
-        principal = AuthService(session).principal_for_token(raw)
-    finally:
-        session.close()
-    if principal is None:
+    principal = override()
+    if not isinstance(principal, Principal):
         return None
     request.state.principal = principal
     return set_tenant_id(principal.tenant_id)

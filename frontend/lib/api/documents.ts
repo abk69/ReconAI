@@ -37,9 +37,14 @@ export type ProcessingJob = {
   status: string;
   resource_id: string;
   attempt_count: number;
+  error_code: string | null;
   error_message: string | null;
   reused_existing: boolean;
 };
+
+export function requestAiExtraction(documentId: string): Promise<ProcessingJob> {
+  return apiRequest(`/documents/${documentId}/llm-understand`, { method: "POST" });
+}
 
 export function understandDocument(
   documentId: string,

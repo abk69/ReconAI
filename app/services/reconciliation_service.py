@@ -169,6 +169,15 @@ def _record_invoice_outcome(invoice: Invoice, status: ReconciliationStatus) -> N
         invoice.status = InvoiceStatus.RECEIVED.value
 
 
+def _impact_pair(draft: ExceptionDraft) -> tuple[Decimal | None, str | None]:
+    """Store an amount only together with its currency. Otherwise clear both."""
+    amount = draft.financial_impact_amount
+    currency = draft.financial_impact_currency
+    if amount is None or currency is None or not currency.strip():
+        return None, None
+    return amount, currency
+
+
 def _upsert_exceptions(
     session: Session,
     drafts: list[ExceptionDraft],
@@ -190,6 +199,9 @@ def _upsert_exceptions(
             existing.invoice_id = draft.invoice_id
             existing.source_document_ids = [str(i) for i in draft.source_document_ids]
             existing.evidence = draft.evidence
+            amount, currency = _impact_pair(draft)
+            existing.financial_impact_amount = amount
+            existing.financial_impact_currency = currency
             if existing.status == ExceptionStatus.RESOLVED.value:
                 # Re-detected after resolve: reopen for human review.
                 existing.status = ExceptionStatus.OPEN.value
@@ -209,6 +221,9 @@ def _upsert_exceptions(
             evidence=draft.evidence,
             fingerprint=draft.fingerprint,
         )
+        amount, currency = _impact_pair(draft)
+        row.financial_impact_amount = amount
+        row.financial_impact_currency = currency
         session.add(row)
         persisted.append(row)
 

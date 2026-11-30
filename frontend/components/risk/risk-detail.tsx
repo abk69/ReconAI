@@ -5,12 +5,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
 import { RecordState } from "@/components/procurement/record-state";
-import { useResource } from "@/components/procurement/use-resource";
+import { resourceError, useResource } from "@/components/procurement/use-resource";
 import { RiskScore } from "@/components/risk/risk-score";
 import { DataTable } from "@/components/ui/data-table";
 import { EnumBadge } from "@/components/ui/enum-badge";
 import { LoadingState } from "@/components/ui/state";
-import { getRiskHistory, listAnomalies } from "@/lib/api/risk";
+import { getRiskHistory, listAnomalies, refreshRiskProfile } from "@/lib/api/risk";
 import { formatTimestamp } from "@/lib/labels";
 import type { ContributingSignal, RiskProfile, TypeBreakdownRow } from "@/types/risk";
 
@@ -131,8 +131,12 @@ function RiskDetailBody({ entityType, id }: { entityType: string; id: string }) 
   const router = useRouter();
   const asOf = params.get("as_of") ?? "";
   const [draft, setDraft] = useState(asOf);
+  const [refreshGeneration, setRefreshGeneration] = useState(0);
+  const [refreshBusy, setRefreshBusy] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const history = useResource(
-    `${entityType}:${id}:${asOf}`,
+    `${entityType}:${id}:${asOf}:${refreshGeneration}`,
     (signal) => getRiskHistory(entityType, id, asOf || undefined, signal),
     "Risk profile",
   );
@@ -160,8 +164,42 @@ function RiskDetailBody({ entityType, id }: { entityType: string; id: string }) 
                 {data.entity_type} {data.entity_label ?? data.entity_id}
               </h1>
               <p className="mt-2 text-sm leading-6 text-ink-muted">
-                This profile stays within the {data.entity_type} scope stored by M9.
+                This profile stays within the {data.entity_type} scope stored by M9. A score is not a
+                fraud finding. Opening this page does not calculate a profile. The product does not
+                mark a profile stale from its age; calculated at is the stored calculation time.
               </p>
+              <button
+                type="button"
+                className="mt-3 min-h-10 rounded-md bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
+                disabled={refreshBusy || !["VENDOR", "INVOICE", "PURCHASE_ORDER"].includes(entityType)}
+                onClick={() => {
+                  if (refreshBusy) return;
+                  setRefreshBusy(true);
+                  setRefreshNotice(null);
+                  setRefreshError(null);
+                  void refreshRiskProfile(entityType, id, asOf || undefined)
+                    .then((profile) => {
+                      setRefreshNotice(
+                        `Stored risk score ${profile.score} in band ${profile.risk_band}. Calculated ${formatTimestamp(profile.calculated_at)}.`,
+                      );
+                      setRefreshGeneration((value) => value + 1);
+                    })
+                    .catch((error: unknown) => setRefreshError(resourceError(error, "Risk refresh")))
+                    .finally(() => setRefreshBusy(false));
+                }}
+              >
+                {refreshBusy ? "Refreshing risk profile." : "Refresh risk profile"}
+              </button>
+              {refreshNotice ? (
+                <p className="mt-2 text-sm" role="status">
+                  {refreshNotice}
+                </p>
+              ) : null}
+              {refreshError ? (
+                <p className="mt-2 text-sm" role="alert">
+                  {refreshError}
+                </p>
+              ) : null}
               {procurement ? (
                 <p className="mt-2 text-sm">
                   <Link className="text-brand underline" href={procurement}>

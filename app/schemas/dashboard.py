@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -64,12 +65,85 @@ class DashboardActivityItem(BaseModel):
     detail: str
 
 
+class InvoicePopulation(BaseModel):
+    """Authoritative invoice rows only. Candidates are not included."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    matched_count: int = Field(ge=0)
+    exception_count: int = Field(ge=0)
+    received_count: int = Field(ge=0)
+    # MATCHED / (MATCHED + EXCEPTION) * 100. Null when the denominator is zero.
+    match_rate: Decimal | None = None
+
+
+class CurrencyMonthTotal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    currency: str
+    month: str
+    invoice_count: int = Field(ge=0)
+    total_amount: Decimal
+
+
+class ExceptionBreakdownItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    exception_type: str
+    severity: str
+    open_count: int = Field(ge=0)
+    resolved_count: int = Field(ge=0)
+
+
+class ReviewAgeBuckets(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    open_count: int = Field(ge=0)
+    days_0_to_2: int = Field(ge=0)
+    days_3_to_7: int = Field(ge=0)
+    days_8_plus: int = Field(ge=0)
+    excluded_count: int = Field(ge=0)
+
+
+class ImpactByCurrency(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    currency: str
+    amount: Decimal
+    exception_count: int = Field(ge=0)
+
+
+class JobLatency(BaseModel):
+    """Medians in seconds over terminal jobs with a non-negative duration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    median_queue_wait_seconds: Decimal | None = None
+    median_processing_seconds: Decimal | None = None
+    median_end_to_end_seconds: Decimal | None = None
+    queue_wait_sample_count: int = Field(ge=0)
+    processing_sample_count: int = Field(ge=0)
+    end_to_end_sample_count: int = Field(ge=0)
+
+
 class DashboardSummaryResponse(BaseModel):
     """Aggregates of persisted records. Not a recalculation of financial truth."""
 
     model_config = ConfigDict(extra="forbid")
 
+    as_of: datetime
     documents: CountMap
+    invoices: CountMap
+    invoice_population: InvoicePopulation
+    monthly_invoice_totals: list[CurrencyMonthTotal]
+    exception_breakdown: list[ExceptionBreakdownItem]
+    open_exception_impact: list[ImpactByCurrency]
+    review_age: ReviewAgeBuckets
+    processing_jobs: CountMap
+    job_latency: JobLatency
+    resolution_plans: CountMap
+    action_executions: CountMap
+    policy_explanations: CountMap
     reconciliation_exceptions: CountMap
     exception_severity: CountMap
     open_exception_count: int = Field(ge=0)
@@ -83,6 +157,10 @@ class DashboardSummaryResponse(BaseModel):
     pending_review_count: int = Field(ge=0)
     pending_reviews: list[DashboardReviewItem]
     recent_activity: list[DashboardActivityItem]
+    monthly_total_note: str
+    impact_note: str
+    job_latency_note: str
+    policy_note: str
     reconciliation_note: str
     risk_note: str
     review_note: str

@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.deps import CurrentUser
 from app.db.models import ActionApproval, ActionExecution, ProposedAction, ResolutionPlan
 from app.db.session import get_db
 from app.domain.enums import (
@@ -22,6 +23,7 @@ from app.domain.enums import (
     ProposedActionStatus,
     ResolutionPlanStatus,
 )
+from app.identity.actors import persisted_user_id
 from app.resolution.transitions import InvalidResolutionTransitionError
 from app.schemas.resolution import (
     ActionApprovalListResponse,
@@ -109,6 +111,7 @@ def _approval_row_response(row: ActionApproval) -> ActionApprovalResponse:
         decided_at=row.decided_at,
         created_at=row.created_at,
         idempotency_key=getattr(row, "idempotency_key", None),
+        actor_user_id=row.actor_user_id,
     )
 
 
@@ -146,6 +149,7 @@ def _execution_response(row: ActionExecution) -> ActionExecutionResponse:
         error_code=row.error_code,
         error_message=row.error_message,
         created_at=row.created_at,
+        actor_user_id=row.actor_user_id,
     )
 
 
@@ -205,16 +209,19 @@ def approve_resolution_action(
     action_id: UUID,
     body: ActionApprovalRequest,
     session: DbSession,
+    principal: CurrentUser,
 ) -> ActionDecisionResponse:
     """Record APPROVED — never executes the action."""
     service = ResolutionService(session)
+    actor_user_id = persisted_user_id(session, principal.user_id)
     try:
         action_before = service.get_action(plan_id, action_id)
         prior_ids = {a.id for a in action_before.approvals}
         approval = service.approve_action(
             plan_id,
             action_id,
-            reviewer=body.reviewer,
+            reviewer=principal.email,
+            actor_user_id=actor_user_id,
             comment=body.comment,
             reason=body.reason,
             idempotency_key=body.idempotency_key,
@@ -244,16 +251,19 @@ def reject_resolution_action(
     action_id: UUID,
     body: ActionRejectRequest,
     session: DbSession,
+    principal: CurrentUser,
 ) -> ActionDecisionResponse:
     """Record REJECTED — never executes the action."""
     service = ResolutionService(session)
+    actor_user_id = persisted_user_id(session, principal.user_id)
     try:
         action_before = service.get_action(plan_id, action_id)
         prior_ids = {a.id for a in action_before.approvals}
         approval = service.reject_action(
             plan_id,
             action_id,
-            reviewer=body.reviewer,
+            reviewer=principal.email,
+            actor_user_id=actor_user_id,
             comment=body.comment,
             reason=body.reason,
             idempotency_key=body.idempotency_key,
@@ -344,6 +354,7 @@ def execute_resolution_action(
     action_id: UUID,
     body: ActionExecuteRequest,
     session: DbSession,
+    principal: CurrentUser,
 ) -> ActionExecuteResponse:
     """Execute an approved proposed action using stored parameters only.
 
@@ -361,6 +372,7 @@ def execute_resolution_action(
             plan_id,
             action_id,
             idempotency_key=body.idempotency_key,
+            executor_user_id=persisted_user_id(session, principal.user_id),
         )
         plan = service.get_plan(plan_id)
         action = service.get_action(plan_id, action_id)

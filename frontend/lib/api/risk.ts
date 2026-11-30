@@ -6,6 +6,7 @@ import type {
   AnomalySummary,
   AnomalyTrends,
   RiskHistory,
+  RiskProfile,
   RiskProfileList,
   ScanList,
 } from "@/types/risk";
@@ -74,6 +75,41 @@ export function getAnomalyTrends(
   signal?: AbortSignal,
 ): Promise<AnomalyTrends> {
   return apiRequest(withQuery("/anomalies/trends", params), { signal });
+}
+
+export function refreshRiskProfile(
+  entityType: string,
+  entityId: string,
+  asOf?: string,
+): Promise<RiskProfile> {
+  const segment =
+    entityType === "VENDOR"
+      ? "vendors"
+      : entityType === "INVOICE"
+        ? "invoices"
+        : entityType === "PURCHASE_ORDER"
+          ? "purchase-orders"
+          : "";
+  return apiRequest(withQuery(`/risk/${segment}/${entityId}/refresh`, { as_of: asOf }), {
+    method: "POST",
+  });
+}
+
+export function createAnomalyScan(body: {
+  scan_type: "INVOICE" | "VENDOR" | "EXCEPTION" | "FULL";
+  scan_key?: string;
+}): Promise<{ scan_id: string; status: string; reused_existing: boolean }> {
+  return apiRequest("/anomalies/scans", { method: "POST", body });
+}
+
+export function runAnomalyScan(scanId: string): Promise<{
+  id: string;
+  status: string;
+  anomaly_count: number;
+  error_count: number;
+  error_message: string | null;
+}> {
+  return apiRequest(`/anomalies/scans/${scanId}/run`, { method: "POST" });
 }
 
 export function listScans(

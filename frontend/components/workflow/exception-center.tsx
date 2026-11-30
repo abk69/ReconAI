@@ -16,7 +16,7 @@ import {
   listResolutionPlans,
   requestPolicyExplanation,
 } from "@/lib/api/workflow";
-import { formatTimestamp, readableLabel } from "@/lib/labels";
+import { formatFinancialImpact, formatTimestamp, readableLabel } from "@/lib/labels";
 import type { PolicyCitation, ResolutionPlan } from "@/types/workflow";
 
 function groundingNote(status: string): string {
@@ -225,6 +225,12 @@ export function ExceptionCenterDetail({ id }: { id: string }) {
                   </dd>
                 </div>
                 <div>
+                  <dt className="text-xs uppercase text-ink-muted">Financial impact</dt>
+                  <dd className="mt-1">
+                    {formatFinancialImpact(item.financial_impact_amount, item.financial_impact_currency)}
+                  </dd>
+                </div>
+                <div>
                   <dt className="text-xs uppercase text-ink-muted">Resolved at</dt>
                   <dd className="mt-1">{item.resolved_at ? formatTimestamp(item.resolved_at) : "Not resolved"}</dd>
                 </div>
@@ -324,6 +330,11 @@ export function ExceptionCenterDetail({ id }: { id: string }) {
                       <p className="text-sm font-medium">Status: {row.status}</p>
                       <EnumBadge value={row.status} kind="status" />
                       <p className="text-sm leading-6">{groundingNote(row.status)}</p>
+                      {row.status === "SUPPORTED" && row.citations.length === 0 ? (
+                        <p className="text-sm leading-6">
+                          SUPPORTED was stored without citations. This page does not treat that as policy support.
+                        </p>
+                      ) : null}
                       {row.status === "CONFLICTING_POLICY" ? (
                         <div>
                           <h3 className="text-sm font-semibold">Relevant stored versions</h3>

@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.enums import (
     ActionType,
@@ -15,30 +15,21 @@ from app.domain.enums import (
     ProposedActionStatus,
     ResolutionPlanStatus,
 )
-from app.resolution.reviewer import InvalidReviewerError, validate_reviewer
 
 
 class ActionApprovalRequest(BaseModel):
     """Approve a proposed action. Never executes.
 
     ``comment`` is preferred; ``reason`` is accepted as a synonym for M8.1 clients.
-    Production auth will supply ``reviewer``; for now it is application-provided.
+    A ``reviewer`` value in the body is ignored. The server records the signed-in user.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    reviewer: str = Field(min_length=1, max_length=255)
+    reviewer: str | None = Field(default=None, max_length=255)
     comment: str | None = Field(default=None, max_length=4000)
     reason: str | None = Field(default=None, max_length=4000)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
-
-    @field_validator("reviewer")
-    @classmethod
-    def _check_reviewer(cls, value: str) -> str:
-        try:
-            return validate_reviewer(value)
-        except InvalidReviewerError as exc:
-            raise ValueError(str(exc)) from exc
 
     @model_validator(mode="after")
     def _normalize_comment(self) -> ActionApprovalRequest:
@@ -52,18 +43,10 @@ class ActionRejectRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    reviewer: str = Field(min_length=1, max_length=255)
+    reviewer: str | None = Field(default=None, max_length=255)
     comment: str | None = Field(default=None, max_length=4000)
     reason: str | None = Field(default=None, max_length=4000)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
-
-    @field_validator("reviewer")
-    @classmethod
-    def _check_reviewer(cls, value: str) -> str:
-        try:
-            return validate_reviewer(value)
-        except InvalidReviewerError as exc:
-            raise ValueError(str(exc)) from exc
 
     @model_validator(mode="after")
     def _normalize_comment(self) -> ActionRejectRequest:
@@ -109,6 +92,7 @@ class ActionApprovalResponse(BaseModel):
     decided_at: datetime
     created_at: datetime
     idempotency_key: str | None = None
+    actor_user_id: UUID | None = None
 
 
 class ActionDecisionResponse(BaseModel):
@@ -142,6 +126,7 @@ class ActionExecutionResponse(BaseModel):
     error_code: str | None = None
     error_message: str | None = None
     created_at: datetime
+    actor_user_id: UUID | None = None
 
 
 class ActionExecuteResponse(BaseModel):

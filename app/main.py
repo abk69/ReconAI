@@ -44,7 +44,7 @@ def create_app() -> FastAPI:
             "Intelligent procurement reconciliation and exception-resolution platform. "
             "Deterministic reconciliation establishes financial facts; AI assists later."
         ),
-        version="1.5.0",
+        version="2.0.0",
         debug=settings.debug,
     )
     prefix = settings.api_prefix

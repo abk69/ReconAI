@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.db.tenant_filter import set_tenant_id
-from app.identity.access import permission_for
+from app.identity.access import UnmappedPermissionError, permission_for
 from app.identity.service import SESSION_COOKIE, AuthService, Principal
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -45,7 +45,13 @@ def require_access(
     request: Request,
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> Principal:
-    permission = permission_for(request)
+    try:
+        permission = permission_for(request)
+    except UnmappedPermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot do that.",
+        ) from exc
     if not principal.allows(permission):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You cannot do that.")
     return principal

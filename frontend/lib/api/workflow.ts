@@ -126,7 +126,7 @@ export function listAudit(
 export function approveProposedAction(
   planId: string,
   actionId: string,
-  body: { reviewer: string; comment?: string; idempotency_key?: string },
+  body: { comment?: string; idempotency_key?: string },
 ): Promise<ActionDecision> {
   return apiRequest(`/resolution-plans/${planId}/actions/${actionId}/approve`, {
     method: "POST",
@@ -137,7 +137,7 @@ export function approveProposedAction(
 export function rejectProposedAction(
   planId: string,
   actionId: string,
-  body: { reviewer: string; comment?: string; idempotency_key?: string },
+  body: { comment?: string; idempotency_key?: string },
 ): Promise<ActionDecision> {
   return apiRequest(`/resolution-plans/${planId}/actions/${actionId}/reject`, {
     method: "POST",

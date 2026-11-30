@@ -417,18 +417,28 @@ def test_api_risk_endpoints(api_client: TestClient, db_session: Session) -> None
     db_session.commit()
 
     v = api_client.get(f"/risk/vendors/{vendor.id}", params={"as_of": "2026-06-01"})
-    assert v.status_code == 200
-    body = v.json()
+    assert v.status_code == 404
+
+    refreshed = api_client.post(
+        f"/risk/vendors/{vendor.id}/refresh", params={"as_of": "2026-06-01"}
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    body = refreshed.json()
     assert body["entity_type"] == "VENDOR"
     assert 0 <= body["score"] <= 100
     assert body["score_version"] == RISK_SCORE_VERSION
     assert "not a probability of fraud" in body["note"].casefold()
     assert "chance of fraud" not in body["note"].casefold()
 
-    i = api_client.get(f"/risk/invoices/{inv.id}", params={"as_of": "2026-06-01"})
+    stored = api_client.get(f"/risk/vendors/{vendor.id}", params={"as_of": "2026-06-01"})
+    assert stored.status_code == 200
+    assert stored.json()["score"] == body["score"]
+
+    i = api_client.post(f"/risk/invoices/{inv.id}/refresh", params={"as_of": "2026-06-01"})
     assert i.status_code == 200
-    p = api_client.get(
-        f"/risk/purchase-orders/{po.id}", params={"as_of": "2026-06-01"}
+    p = api_client.post(
+        f"/risk/purchase-orders/{po.id}/refresh", params={"as_of": "2026-06-01"}
     )
     assert p.status_code == 200
     assert api_client.get(f"/risk/vendors/{uuid4()}").status_code == 404
+    assert api_client.post(f"/risk/vendors/{uuid4()}/refresh").status_code == 404

@@ -127,6 +127,8 @@ class ExceptionDraft(BaseModel):
     invoice_id: UUID | None = None
     source_document_ids: list[UUID] = Field(default_factory=list)
     evidence: dict[str, Any] = Field(default_factory=dict)
+    financial_impact_amount: Decimal | None = None
+    financial_impact_currency: str | None = None
 
 
 class ReconciliationSummary(BaseModel):

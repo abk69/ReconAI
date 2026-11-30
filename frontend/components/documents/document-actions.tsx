@@ -26,6 +26,7 @@ export function DocumentActions({
   relatedInvoiceSummary = null,
   ambiguitySummary = null,
   exceptionHref = null,
+  allowExtraction,
   onUnderstand,
   onRequestReview,
   onReconcile,
@@ -44,6 +45,7 @@ export function DocumentActions({
   relatedInvoiceSummary?: string | null;
   ambiguitySummary?: string | null;
   exceptionHref?: string | null;
+  allowExtraction?: boolean;
   onUnderstand: () => void;
   onRequestReview: () => void;
   onReconcile: () => void;
@@ -71,6 +73,7 @@ export function DocumentActions({
   });
   const step = guidance.action;
   const disabled = busy !== null;
+  const extractionLocked = allowExtraction === false;
   const kind = documentKind(understanding?.detected_type ?? document.document_type);
   const tags = documentSetTags({
     status: document.status,
@@ -105,7 +108,8 @@ export function DocumentActions({
           <button
             type="button"
             className="min-h-10 rounded-md bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
-            disabled={disabled}
+            disabled={disabled || extractionLocked}
+            title={extractionLocked ? "This role cannot queue document processing." : undefined}
             onClick={onUnderstand}
           >
             {busy === "understand" ? "Understanding document." : step}

@@ -93,8 +93,44 @@ Returned groups:
 | `risk_profiles` | latest persisted profile per entity and score version, counted by `risk_band` |
 | `review_tasks` / `pending_reviews` | M5 review task statuses; pending rows include the document filename |
 | `recent_activity` | bounded rows from documents, exceptions, review decisions, anomaly signals, risk profiles, and resolution audit events |
+| `invoices` / `invoice_population` | authoritative `invoices` rows by status. Extraction candidates are excluded |
+| `monthly_invoice_totals` | `invoice_date` totals for the trailing 12 calendar months, one series per currency |
+| `exception_breakdown` | persisted exception type and severity, with open and resolved counts kept apart |
+| `open_exception_impact` | stored impact for OPEN and IN_REVIEW exceptions, summed only inside one currency |
+| `review_age` | PENDING and IN_REVIEW tasks in 0–2, 3–7, and 8+ day buckets from `created_at` |
+| `processing_jobs` / `job_latency` | job status counts and median seconds for completed terminal jobs |
+| `resolution_plans` / `action_executions` | stored plan status and execution status counts |
+| `policy_explanations` | persisted `policy_grounding_results` rows by status |
 
-Successful reconciliation matches are not stored as their own records, so the API does not report a matched-run total. Risk profiles are not recalculated. Historical profiles for the same entity are not all counted; the latest `as_of` row is used.
+Match rate is `MATCHED / (MATCHED + EXCEPTION) * 100` using invoice status. `RECEIVED` invoices are outside the denominator. The rate is null when that denominator is zero, and the dashboard says the rate is not calculated. A zero rate means every reconciled invoice is in exception. Risk profiles are not recalculated. Historical profiles for the same entity are not all counted; the latest `as_of` row is used.
+
+### Financial impact
+
+Reconciliation stores `financial_impact_amount` and `financial_impact_currency` on the exception. Both stay null until the formula below can be applied to that exception. Historical rows stay null until the invoice is reconciled again. A later run replaces the stored impact, including clearing it when the new evidence no longer supports an amount. The UI shows “Not calculated” when either field is null. It does not show zero for an unknown amount.
+
+| Exception | Formula | Inputs |
+| --- | --- | --- |
+| Price mismatch | absolute unit-price difference × invoiced quantity | PO unit price, invoice unit price, invoice line quantity |
+| Quantity mismatch | absolute disputed quantity difference × PO unit price | the two quantities in that rule, PO unit price |
+| Tax mismatch | absolute tax-rate difference × (invoiced quantity × PO unit price) | stored rates are fractions (`0.18` is 18 percent); the base uses the PO unit price |
+
+Currency is stored only when the purchase order and the invoice already use the same 3-letter code. Comparison strips surrounding whitespace and is case-sensitive: ``usd`` does not match ``USD``, and neither code is rewritten. Promotion uppercases a candidate currency; a manual purchase order or invoice keeps the submitted 3-character value. Missing identifiers, missing documents, date mismatches, duplicate invoices, and any other type stay null. Missing or negative inputs, or two different currencies, also stay null. Each quantity rule keeps its own amount. Impacts are not netted, and different currencies are not added together. Quantity matching stays per invoice: sibling invoices on the same purchase order are not added together.
+
+Monthly totals use `invoices.invoice_date` and `invoices.total_amount`. The window is the trailing 12 calendar months through the server clock in UTC, including that month and excluding later dates. An invoice with several exceptions is still one invoice. A tenant with no invoices in the window gets an empty series.
+
+Processing latency uses only `succeeded`, `failed`, and `cancelled` jobs. Queue wait is `started_at - created_at`. Processing duration is `finished_at - started_at`. End-to-end latency is `finished_at - created_at`. Medians are seconds. A missing timestamp or a negative duration is left out.
+
+Policy metrics count `policy_grounding_results` only. A policy search is not an explanation. `GET /dashboard/summary` does not call Gemini, reconcile, refresh risk, or enqueue jobs.
+
+Relevant checks:
+
+```bash
+ruff check app tests
+pytest -q
+pytest -q -o addopts= -m postgres
+```
+
+The PostgreSQL marker runs against the `DATABASE_URL` you set. Job tests also create and drop a side database, so they run only when that URL contains `:5433/` or `RECONAI_POSTGRES_TESTS=1`. CI sets the variable on its own database, writes JUnit XML, and fails the job when that report shows zero executed tests. Do not set the opt-in for the demo database. A skipped test is not a pass. There is no route to change a policy version status after creation, and a risk profile is not marked stale from age.
 
 `risk_note` states that risk scores are deterministic aggregations of anomaly signals and are not fraud probabilities.
 
@@ -196,7 +232,7 @@ Consequential actions require an explicit click and a confirmation that names th
 
 ## M10.5 — Risk and anomaly intelligence
 
-`/risk` presents stored M9 anomaly signals and risk profiles. The browser does not score entities, detect anomalies, or call Gemini.
+`/risk` presents stored M9 anomaly signals and risk profiles. Opening the page does not score entities, detect anomalies, or call Gemini. A risk detail page can POST the existing refresh route, and the overview can create and run an existing scan type. Those buttons do not run on load. A score is not a fraud finding.
 
 ### APIs
 
@@ -232,11 +268,11 @@ Detail pages render `breakdown.contributing_signals` and `breakdown.type_breakdo
 
 `as_of` is labeled point-in-time risk. A stored score of 0 is shown as that score. A date with no stored row says no profile is stored for that point in time. Historical rows stay in the history list and are not described as recalculated.
 
-Scan jobs are read-only. Trend rows are only the periods the analytics API returns.
+Scan jobs stay unread until Run scan posts a create and then a run. Trend rows are only the periods the analytics API returns. The product does not mark a profile stale from age.
 
 ## M10.6 — Document intelligence
 
-`/documents` and `/documents/{id}` present the stored path from intake through extraction, review, and promotion. The browser does not extract, validate, score confidence, or call Gemini.
+`/documents` and `/documents/{id}` present the stored path from intake through extraction, review, and promotion. Opening a document does not extract, validate, score confidence, or call Gemini. Request AI extraction posts `POST /documents/{id}/llm-understand` and then polls `GET /jobs/{id}` until the job is terminal. Application quality is the stored label, not a calibrated confidence score. The candidate is not promoted from this page.
 
 Conflicting values for a critical field, such as two invoice numbers on the same labelled line, stay unresolved. The extraction outcome is `REVIEW_REQUIRED`, the page says ambiguous fields require review, and the review form is where a person chooses the value. The first value is not stored as the authoritative one.
 
@@ -274,7 +310,7 @@ The document page then offers the next stored step:
 3. Approve, correct, or reject stays on the review page. Promote stays there too, and only after approval or correction.
 4. `POST /reconciliation/run` is offered after the document is linked to a purchase order or invoice. Matching is per invoice against its PO and GRN; sibling invoice quantities are not aggregated. The page shows the status and exceptions from that response.
 
-`POST /documents/{id}/llm-understand` remains available to the API and is not started by the document page.
+`POST /documents/{id}/llm-understand` is started only by Request AI extraction. A second click while that job is active is disabled, and the backend reuses the active job. A failed job shows the stored error and can be retried. A missing worker leaves the job queued.
 
 ### Lifecycle
 
@@ -290,7 +326,7 @@ Gemini-assisted extraction shows provider, model, prompt version, invocation sta
 
 ## M10.7 — Policy intelligence
 
-`/policies` replaces the placeholder. The browser reads stored policy documents, versions, and chunks. It does not embed text, call Gemini, or decide which policy applies.
+`/policies` reads stored policy documents, versions, and chunks. Create, ingest, and embed are explicit posts. Opening a policy does not embed text, call Gemini, or decide which policy applies. There is no route to change a version status after creation, so the lifecycle state is chosen on the create form.
 
 ### Library and versions
 

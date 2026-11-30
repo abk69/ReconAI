@@ -167,9 +167,9 @@ POST /resolution-plans/{plan_id}/actions/{action_id}/approve
 POST /resolution-plans/{plan_id}/actions/{action_id}/reject
 ```
 
-Body: `{ "reviewer": "...", "comment": "..." }`. Reviewer identity is
-application-supplied (auth integrates later). Duplicate decisions are
-idempotent. Execution remains a separate step.
+Body: `{ "comment": "..." }`. A `reviewer` field in the body is ignored.
+The signed-in account is stored. The same account cannot execute the action
+it approved. Duplicate decisions are idempotent. Execution remains a separate step.
 
 See [`docs/M8_AGENTIC_RESOLUTION.md`](docs/M8_AGENTIC_RESOLUTION.md).
 
@@ -516,11 +516,24 @@ cd frontend && npm run lint && npm run typecheck && npm run build
 
 The default suite does not need a running Postgres and does not call Gemini. Live provider tests stay opt-in (`pytest -m live_llm`, and the other `live_*` markers). Image OCR tests that need Tesseract skip or mark review-required when the binary is absent.
 
-The optional Postgres check, after `alembic upgrade head` against PostgreSQL, is:
+The optional Postgres check, after `alembic upgrade head` against an isolated PostgreSQL database, is:
 
 ```bash
 pytest -q -o addopts= -m postgres
 ```
+
+Job tests create and drop a side database named `reconai_v15_worker_check`. They run when `DATABASE_URL` is PostgreSQL and either the URL contains `:5433/` or `RECONAI_POSTGRES_TESTS=1`. CI sets that variable on its own database service, writes `.artifacts/postgres/junit.xml`, and runs `scripts/junit_executed.py`. That step fails when the report is missing, malformed, or shows zero executed tests. Deselected tests are not in the report and are not counted. Do not set the opt-in for the demo database on port 5432. Profile and analytics tests use the `DATABASE_URL` database itself and expect Alembic head `0022_executive_analytics`. A skipped marker is not a pass. `tests/test_local_backup.py` runs in the default suite and uses temporary files, not the demo volume.
+
+The browser suite is separate from pytest. It uses a temporary SQLite file, a temporary storage directory, and an empty `GEMINI_API_KEY`:
+
+```bash
+cd frontend && npm install && npx playwright install chromium
+python scripts/browser_e2e.py
+```
+
+A successful run removes `.artifacts/browser-e2e/`. A failed run leaves redacted API, web, and worker logs there, plus Playwright traces and failure screenshots. The SQLite file and uploaded documents are not kept. CI uploads that directory as `reconai-v2-browser-diagnostics` for 14 days only when the browser job fails. Fixture passwords and cookie header values are redacted from text logs and trace network entries before they are kept.
+
+Two-user approval and execution in the browser are not part of that script. `tests/test_release_golden_path.py` covers them through the API with deterministic fakes.
 
 ### Diagnose a failed extraction or reconciliation
 

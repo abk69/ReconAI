@@ -23,6 +23,8 @@ export function EvidencePanel({
     "ordered_quantity",
     "received_quantity",
     "invoiced_quantity",
+    "expected_tax_rate",
+    "actual_tax_rate",
   ];
   const scalars = entries.filter(
     ([key, value]) => isScalar(value) && !highlightKeys.includes(key),
@@ -45,6 +47,11 @@ export function EvidencePanel({
             </div>
           ))}
         </dl>
+      ) : null}
+      {highlights.length === 0 ? (
+        <p className="mt-4 text-sm text-ink-muted">
+          No quantity, price, or tax difference is stored on this exception.
+        </p>
       ) : null}
       {highlights.length === 0 && scalars.length === 0 ? (
         <p className="mt-4 text-sm text-ink-muted">No scalar evidence fields were stored.</p>

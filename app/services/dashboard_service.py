@@ -34,14 +34,44 @@ from app.schemas.dashboard import (
     DashboardRiskProfileItem,
     DashboardSummaryResponse,
 )
+from app.services.dashboard_analytics import (
+    exception_breakdown,
+    invoice_population,
+    job_metrics,
+    monthly_invoice_totals,
+    open_exception_impact,
+    policy_explanation_counts,
+    resolution_counts,
+    review_age,
+)
 
 _LIST_LIMIT = 8
 _ACTIVITY_PER_SOURCE = 8
 _ACTIVITY_LIMIT = 12
 
 RECONCILIATION_NOTE = (
-    "Counts are persisted reconciliation exceptions. A successful match is not stored "
-    "as its own record, so this view does not report a matched total."
+    "Match rate is authoritative invoices in MATCHED divided by MATCHED plus EXCEPTION, "
+    "as a percentage. Received invoices stay outside that denominator. The rate is null "
+    "when no invoice is matched or in exception. Exception counts are persisted rows."
+)
+MONTHLY_TOTAL_NOTE = (
+    "Monthly totals use invoice_date on authoritative invoice rows for the trailing "
+    "12 calendar months through the dashboard clock, grouped by stored currency. "
+    "Currencies are not combined. An invoice is counted once."
+)
+IMPACT_NOTE = (
+    "Open and in-review exception impacts are stored amounts grouped by currency. "
+    "Null impacts are omitted and are not treated as zero."
+)
+JOB_LATENCY_NOTE = (
+    "Medians are seconds. Queue wait is started_at minus created_at. Processing "
+    "duration is finished_at minus started_at. End-to-end latency is finished_at "
+    "minus created_at. Only succeeded, failed, and cancelled jobs with both "
+    "timestamps and a non-negative duration are included."
+)
+POLICY_NOTE = (
+    "Policy counts are persisted policy explanation rows by status. Policy searches "
+    "are not explanations and are not counted."
 )
 RISK_NOTE = (
     "Risk scores are deterministic aggregations of anomaly signals and are not fraud probabilities."
@@ -281,11 +311,33 @@ def _activity(session: Session) -> list[DashboardActivityItem]:
     return items[:_ACTIVITY_LIMIT]
 
 
-def build_dashboard_summary(session: Session) -> DashboardSummaryResponse:
+def build_dashboard_summary(
+    session: Session,
+    *,
+    as_of: datetime | None = None,
+) -> DashboardSummaryResponse:
     """Aggregate persisted records for the dashboard. Read-only."""
+    moment = as_of or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
     risk_profiles, high_or_critical, latest_profiles = _risk_counts(session)
+    invoices, population = invoice_population(session)
+    plans, executions = resolution_counts(session)
+    jobs, latency = job_metrics(session)
     return DashboardSummaryResponse(
+        as_of=moment,
         documents=_count_map(session, Document.status, [item.value for item in DocumentStatus]),
+        invoices=invoices,
+        invoice_population=population,
+        monthly_invoice_totals=monthly_invoice_totals(session, moment),
+        exception_breakdown=exception_breakdown(session),
+        open_exception_impact=open_exception_impact(session),
+        review_age=review_age(session, moment),
+        processing_jobs=jobs,
+        job_latency=latency,
+        resolution_plans=plans,
+        action_executions=executions,
+        policy_explanations=policy_explanation_counts(session),
         reconciliation_exceptions=_count_map(
             session,
             ReconciliationException.status,
@@ -328,6 +380,10 @@ def build_dashboard_summary(session: Session) -> DashboardSummaryResponse:
         pending_review_count=_status_count(session, ReviewTask, ReviewStatus.PENDING.value),
         pending_reviews=_pending_reviews(session),
         recent_activity=_activity(session),
+        monthly_total_note=MONTHLY_TOTAL_NOTE,
+        impact_note=IMPACT_NOTE,
+        job_latency_note=JOB_LATENCY_NOTE,
+        policy_note=POLICY_NOTE,
         reconciliation_note=RECONCILIATION_NOTE,
         risk_note=RISK_NOTE,
         review_note=REVIEW_NOTE,

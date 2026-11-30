@@ -143,6 +143,13 @@ class ReviewService:
             commit=False,
         )
 
+    def _commit_and_reload(self, task: ReviewTask) -> ReviewTask:
+        """Commit, then load the task again so new decisions are in the response."""
+        task_id = task.id
+        self._session.commit()
+        self._session.expire(task, ["decisions"])
+        return self.get_task(task_id)
+
     def get_task(self, task_id: UUID) -> ReviewTask:
         task = self._session.scalar(
             select(ReviewTask)
@@ -250,6 +257,7 @@ class ReviewService:
         task_id: UUID,
         *,
         reviewer: str | None = None,
+        actor_user_id: UUID | None = None,
         reason: str | None = None,
     ) -> ReviewTask:
         task = self.get_task(task_id)
@@ -278,14 +286,14 @@ class ReviewService:
             action=ReviewAction.APPROVE.value,
             reason=reason,
             reviewer=reviewer,
+            actor_user_id=actor_user_id,
         )
         self._session.add(decision)
         task.status = ReviewStatus.APPROVED.value
         task.completed_at = datetime.now(UTC)
         if reviewer:
             task.assigned_to = reviewer
-        self._session.commit()
-        return self.get_task(task_id)
+        return self._commit_and_reload(task)
 
     def correct(
         self,
@@ -293,6 +301,7 @@ class ReviewService:
         *,
         corrections: list[dict[str, object]],
         reviewer: str | None = None,
+        actor_user_id: UUID | None = None,
         reason: str | None = None,
     ) -> ReviewTask:
         """Apply field corrections and transition to CORRECTED.
@@ -352,6 +361,7 @@ class ReviewService:
                     corrected_value=serialize_value(new_value),
                     reason=(str(item["reason"]) if item.get("reason") else reason),
                     reviewer=reviewer,
+                    actor_user_id=actor_user_id,
                     evidence_ref=(str(item["evidence_ref"]) if item.get("evidence_ref") else None),
                 )
             )
@@ -365,19 +375,18 @@ class ReviewService:
         if self._candidate_still_invalid(task):
             task.status = ReviewStatus.IN_REVIEW.value
             task.completed_at = None
-            self._session.commit()
-            return self.get_task(task_id)
+            return self._commit_and_reload(task)
         assert_transition(current, ReviewStatus.CORRECTED)
         task.status = ReviewStatus.CORRECTED.value
         task.completed_at = datetime.now(UTC)
-        self._session.commit()
-        return self.get_task(task_id)
+        return self._commit_and_reload(task)
 
     def reject(
         self,
         task_id: UUID,
         *,
         reviewer: str | None = None,
+        actor_user_id: UUID | None = None,
         reason: str | None = None,
     ) -> ReviewTask:
         task = self.get_task(task_id)
@@ -395,6 +404,7 @@ class ReviewService:
                 action=ReviewAction.REJECT.value,
                 reason=reason,
                 reviewer=reviewer,
+                actor_user_id=actor_user_id,
             )
         )
         task.status = ReviewStatus.REJECTED.value
@@ -408,8 +418,7 @@ class ReviewService:
         if document is not None:
             document.status = DocumentStatus.REVIEW_REJECTED.value
 
-        self._session.commit()
-        return self.get_task(task_id)
+        return self._commit_and_reload(task)
 
     def _sync_outcome_after_correction(
         self,

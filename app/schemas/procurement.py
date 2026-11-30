@@ -169,5 +169,7 @@ class InvoiceResponse(BaseModel):
     tax_amount: Decimal
     total_amount: Decimal
     lines: list[InvoiceLineResponse] = Field(default_factory=list)
+    entry_origin: str | None = None
+    created_by_user_id: UUID | None = None
     created_at: datetime
     updated_at: datetime

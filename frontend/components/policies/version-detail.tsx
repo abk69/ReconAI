@@ -7,13 +7,29 @@ import { PolicyData } from "@/components/policies/policy-data";
 import { RecordState } from "@/components/procurement/record-state";
 import { resourceError, useResource } from "@/components/procurement/use-resource";
 import { EnumBadge } from "@/components/ui/enum-badge";
-import { getPolicy, getPolicyVersion, searchPolicyVersion } from "@/lib/api/policies";
+import { isApiError } from "@/lib/api/errors";
+import {
+  embedPolicyVersion,
+  getPolicy,
+  getPolicyVersion,
+  ingestPolicyVersion,
+  searchPolicyVersion,
+  type PolicyEmbedResult,
+  type PolicyIngestionResult,
+} from "@/lib/api/policies";
 import { formatTimestamp } from "@/lib/labels";
 import type { PolicySearchResult } from "@/types/policies";
 
 export function PolicyVersionPage({ policyId, versionId }: { policyId: string; versionId: string }) {
+  const [generation, setGeneration] = useState(0);
+  const [file, setFile] = useState<File | null>(null);
+  const [ingestBusy, setIngestBusy] = useState(false);
+  const [embedBusy, setEmbedBusy] = useState(false);
+  const [ingestResult, setIngestResult] = useState<PolicyIngestionResult | null>(null);
+  const [embedResult, setEmbedResult] = useState<PolicyEmbedResult | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const state = useResource(
-    `${policyId}:${versionId}`,
+    `${policyId}:${versionId}:${generation}`,
     async (signal) => {
       const [policy, version] = await Promise.all([
         getPolicy(policyId, signal),
@@ -85,6 +101,94 @@ export function PolicyVersionPage({ policyId, versionId }: { policyId: string; v
                 <dd className="mt-1 text-sm">{formatTimestamp(version.created_at)}</dd>
               </div>
             </dl>
+
+            <section className="border-t border-white/8 pt-8">
+              <h2 className="text-base font-semibold text-ink">Ingestion and embedding</h2>
+              <p className="mt-2 text-sm leading-6 text-ink-muted">
+                Upload stores chunks for this version. Embedding runs only when you request it.
+                Neither action runs when this page opens. A failed embedding does not change the
+                stored chunks by itself.
+              </p>
+              <form
+                className="mt-4 flex flex-wrap items-end gap-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!file || ingestBusy) return;
+                  setIngestBusy(true);
+                  setActionError(null);
+                  void ingestPolicyVersion(policyId, versionId, file)
+                    .then((result) => {
+                      setIngestResult(result);
+                      setGeneration((value) => value + 1);
+                    })
+                    .catch((error: unknown) => setActionError(resourceError(error, "Policy ingestion")))
+                    .finally(() => setIngestBusy(false));
+                }}
+              >
+                <label className="flex flex-col gap-1 text-xs text-ink-muted">
+                  Markdown or PDF
+                  <input
+                    type="file"
+                    accept=".md,.markdown,.pdf,text/markdown,application/pdf"
+                    className="text-sm text-ink"
+                    onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="min-h-10 rounded-md bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
+                  disabled={ingestBusy || !file}
+                >
+                  {ingestBusy ? "Ingesting policy." : "Ingest policy"}
+                </button>
+              </form>
+              {ingestResult ? (
+                <p className="mt-3 text-sm" role="status">
+                  Ingestion status {ingestResult.status}. Chunks stored: {ingestResult.chunks_created}.
+                  {ingestResult.message ? ` ${ingestResult.message}` : ""}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                className="mt-3 min-h-10 rounded-md border border-line px-3 py-2 text-sm disabled:opacity-60"
+                disabled={embedBusy}
+                onClick={() => {
+                  if (embedBusy) return;
+                  setEmbedBusy(true);
+                  setActionError(null);
+                  void embedPolicyVersion(policyId, versionId)
+                    .then((result) => {
+                      setEmbedResult(result);
+                      setGeneration((value) => value + 1);
+                    })
+                    .catch((error: unknown) => {
+                      if (isApiError(error) && (error.status === 502 || error.status === 503)) {
+                        setActionError(
+                          "Embedding did not run. The embedding provider is unavailable or reported an error.",
+                        );
+                        return;
+                      }
+                      setActionError(resourceError(error, "Policy embedding"));
+                    })
+                    .finally(() => setEmbedBusy(false));
+                }}
+              >
+                {embedBusy ? "Embedding policy." : "Embed this version"}
+              </button>
+              {embedResult ? (
+                <p className="mt-3 text-sm" role="status">
+                  Embedding status {embedResult.status}. Embedded {embedResult.chunks_embedded} of{" "}
+                  {embedResult.chunks_total}. Skipped {embedResult.chunks_skipped}. Model{" "}
+                  {embedResult.embedding_model}.
+                  {embedResult.message ? ` ${embedResult.message}` : ""}
+                </p>
+              ) : null}
+              {actionError ? (
+                <p className="mt-3 text-sm" role="alert">
+                  {actionError}
+                </p>
+              ) : null}
+            </section>
 
             <section className="border-t border-white/8 pt-8">
               <h2 className="text-base font-semibold text-ink">Retrieval</h2>
@@ -177,7 +281,9 @@ export function PolicyVersionPage({ policyId, versionId }: { policyId: string; v
                       </h3>
                       <p className="mt-1 text-sm text-ink-muted">
                         Section {chunk.section_id ?? "not stored"} · index {chunk.chunk_index} · page{" "}
-                        {chunk.page_number ?? "unavailable"} · source {chunk.source_filename ?? "not stored"}
+                        {chunk.page_number ?? "unavailable"} · source {chunk.source_filename ?? "not stored"} ·
+                        embedding {chunk.embedding_model ?? "not stored"} · embedded{" "}
+                        {chunk.embedded_at ? formatTimestamp(chunk.embedded_at) : "not stored"}
                       </p>
                       <p className="mt-1 break-all text-xs text-ink-muted">Content hash {chunk.content_hash}</p>
                       <div className="mt-3">

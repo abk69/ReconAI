@@ -445,6 +445,7 @@ def test_alembic_migration_creates_schema(migrated_engine: Engine) -> None:
         "policy_grounding_results",
         "alembic_version",
         "worker_heartbeats",
+        "identity_audit_events",
     }
     tables = set(inspect(migrated_engine).get_table_names())
     assert expected_tables.issubset(tables)

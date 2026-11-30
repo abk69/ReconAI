@@ -329,6 +329,8 @@ def get_exception(session: Session, exception_id: UUID) -> dict[str, object] | N
         "evidence": dict(exception.evidence or {}),
         "created_at": exception.created_at,
         "resolved_at": exception.resolved_at,
+        "financial_impact_amount": exception.financial_impact_amount,
+        "financial_impact_currency": exception.financial_impact_currency,
     }
 
 

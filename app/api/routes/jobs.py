@@ -1,12 +1,13 @@
 """Job status. Reading a job does not run it."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict
 
 from app.api.deps import DbSession
-from app.domain.enums import JobType
+from app.domain.enums import JobStatus, JobType
 from app.services.job_service import JobNotFoundError, JobService
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -28,8 +29,59 @@ class JobResponse(BaseModel):
     reused_existing: bool = False
 
 
+class JobQueueItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    job_type: str
+    status: str
+    resource_type: str
+    resource_id: UUID
+    attempt_count: int
+    error_code: str | None = None
+    error_message: str | None = None
+    retryable: bool
+    cancellable: bool
+
+
 class JobQueueResponse(BaseModel):
     counts: dict[str, int]
+    items: list[JobQueueItem]
+    total: int
+    limit: int
+    offset: int
+
+
+def _to_queue_item(row: object) -> JobQueueItem:
+    status_value = row.status  # type: ignore[attr-defined]
+    return JobQueueItem(
+        id=row.id,  # type: ignore[attr-defined]
+        job_type=row.job_type,  # type: ignore[attr-defined]
+        status=status_value,
+        resource_type=row.resource_type,  # type: ignore[attr-defined]
+        resource_id=row.resource_id,  # type: ignore[attr-defined]
+        attempt_count=row.attempt_count,  # type: ignore[attr-defined]
+        error_code=row.error_code,  # type: ignore[attr-defined]
+        error_message=row.error_message,  # type: ignore[attr-defined]
+        retryable=status_value == JobStatus.FAILED.value,
+        cancellable=status_value in {JobStatus.QUEUED.value, JobStatus.RETRY_SCHEDULED.value},
+    )
+
+
+@router.get("", response_model=JobQueueResponse)
+def queue_depth(
+    session: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> JobQueueResponse:
+    rows, total = JobService(session).list_jobs(limit=limit, offset=offset)
+    return JobQueueResponse(
+        counts=JobService(session).counts(),
+        items=[_to_queue_item(row) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 def _to_response(row: object, *, reused: bool = False) -> JobResponse:
@@ -46,11 +98,6 @@ def _to_response(row: object, *, reused: bool = False) -> JobResponse:
         correlation_id=row.correlation_id,  # type: ignore[attr-defined]
         reused_existing=reused,
     )
-
-
-@router.get("", response_model=JobQueueResponse)
-def queue_depth(session: DbSession) -> JobQueueResponse:
-    return JobQueueResponse(counts=JobService(session).counts())
 
 
 @router.get("/{job_id}", response_model=JobResponse)

@@ -6,7 +6,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import CurrentUser
 from app.db.session import get_db
+from app.domain.enums import InvoiceEntryOrigin
+from app.identity.actors import persisted_user_id
 from app.schemas.procurement import InvoiceCreateRequest, InvoiceResponse
 from app.schemas.workspace import InvoiceListItem, InvoiceListResponse
 from app.services.procurement_service import (
@@ -21,7 +24,11 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 @router.post("", response_model=InvoiceResponse, status_code=status.HTTP_201_CREATED)
-def create_invoice(body: InvoiceCreateRequest, session: DbSession) -> InvoiceResponse:
+def create_invoice(
+    body: InvoiceCreateRequest,
+    session: DbSession,
+    principal: CurrentUser,
+) -> InvoiceResponse:
     service = ProcurementService(session)
     try:
         invoice = service.create_invoice(
@@ -35,6 +42,8 @@ def create_invoice(body: InvoiceCreateRequest, session: DbSession) -> InvoiceRes
             tax_amount=body.tax_amount,
             total_amount=body.total_amount,
             lines=[line.model_dump() for line in body.lines],
+            entry_origin=InvoiceEntryOrigin.MANUAL.value,
+            created_by_user_id=persisted_user_id(session, principal.user_id),
         )
     except ProcurementNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

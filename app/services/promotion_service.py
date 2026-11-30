@@ -30,6 +30,7 @@ from app.domain.enums import (
     DocumentStatus,
     DocumentType,
     GoodsReceiptStatus,
+    InvoiceEntryOrigin,
     InvoiceStatus,
     PurchaseOrderStatus,
     ReviewStatus,
@@ -63,12 +64,13 @@ class PromotionService:
         self._session = session
         self._reviews = ReviewService(session)
 
-    def promote(self, task_id: UUID) -> ReviewTask:
+    def promote(self, task_id: UUID, *, actor_user_id: UUID | None = None) -> ReviewTask:
         """Promote an APPROVED or CORRECTED review task.
 
         Idempotent: repeated calls return the already-promoted task.
         Failures roll back the entire transaction.
         """
+        self._actor_user_id = actor_user_id
         task = self._reviews.get_task(task_id)
 
         if task.promoted_entity_id is not None:
@@ -258,6 +260,8 @@ class PromotionService:
             subtotal=_optional_decimal(candidate, "subtotal", default=Decimal("0")),
             tax_amount=_optional_decimal(candidate, "tax_amount", default=Decimal("0")),
             total_amount=_optional_decimal(candidate, "total_amount", default=Decimal("0")),
+            entry_origin=InvoiceEntryOrigin.PROMOTION.value,
+            created_by_user_id=getattr(self, "_actor_user_id", None),
         )
         po_line_by_number: dict[int, PurchaseOrderLine] = {}
         if po is not None:

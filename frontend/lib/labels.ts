@@ -53,6 +53,26 @@ export function readableLabel(value: string): string {
   return LABELS[value] ?? value.replaceAll("_", " ");
 }
 
+export function formatFinancialImpact(amount: string | null, currency: string | null): string {
+  if (amount == null || currency == null || amount === "" || currency === "") {
+    return "Not calculated";
+  }
+  return `${amount} ${currency}`;
+}
+
+export function invoiceReconciliationLabel(status: string): string {
+  if (status === "RECEIVED") {
+    return "Received. This invoice has not been reconciled.";
+  }
+  if (status === "MATCHED") {
+    return "Matched against its purchase order and goods receipts.";
+  }
+  if (status === "EXCEPTION") {
+    return "Exception. Reconciliation recorded a problem for this invoice.";
+  }
+  return readableLabel(status);
+}
+
 export function formatTimestamp(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {

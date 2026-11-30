@@ -91,6 +91,17 @@ class GoodsReceiptStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class InvoiceEntryOrigin(StrEnum):
+    """How an invoice row became authoritative.
+
+    Manual entry is a human write. Promotion copies a reviewed extraction.
+    Older rows stay unset.
+    """
+
+    MANUAL = "manual"
+    PROMOTION = "promotion"
+
+
 class InvoiceStatus(StrEnum):
     """Lifecycle status for a vendor invoice."""
 

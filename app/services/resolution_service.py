@@ -230,6 +230,7 @@ class ResolutionService:
         action_id: UUID,
         *,
         reviewer: str,
+        actor_user_id: UUID | None = None,
         reason: str | None = None,
         comment: str | None = None,
         idempotency_key: str | None = None,
@@ -241,6 +242,7 @@ class ResolutionService:
             action_id,
             decision=ApprovalDecision.APPROVED,
             reviewer=reviewer,
+            actor_user_id=actor_user_id,
             reason=comment if comment is not None else reason,
             idempotency_key=idempotency_key,
             commit=commit,
@@ -252,6 +254,7 @@ class ResolutionService:
         action_id: UUID,
         *,
         reviewer: str,
+        actor_user_id: UUID | None = None,
         reason: str | None = None,
         comment: str | None = None,
         idempotency_key: str | None = None,
@@ -263,6 +266,7 @@ class ResolutionService:
             action_id,
             decision=ApprovalDecision.REJECTED,
             reviewer=reviewer,
+            actor_user_id=actor_user_id,
             reason=comment if comment is not None else reason,
             idempotency_key=idempotency_key,
             commit=commit,
@@ -284,6 +288,7 @@ class ResolutionService:
         action_id: UUID,
         *,
         idempotency_key: str,
+        executor_user_id: UUID | None = None,
         commit: bool = True,
     ) -> ActionExecution:
         """Delegate to ResolutionExecutionService (M8.5).
@@ -297,6 +302,7 @@ class ResolutionService:
                 plan_id,
                 action_id,
                 idempotency_key=idempotency_key,
+                executor_user_id=executor_user_id,
                 commit=commit,
             )
         except ResolutionExecutionNotFoundError as exc:
@@ -313,6 +319,7 @@ class ResolutionService:
         *,
         decision: ApprovalDecision,
         reviewer: str,
+        actor_user_id: UUID | None,
         reason: str | None,
         idempotency_key: str | None,
         commit: bool,
@@ -399,6 +406,7 @@ class ResolutionService:
             proposed_action_id=action.id,
             decision=decision.value,
             reviewer=reviewer_id,
+            actor_user_id=actor_user_id,
             reason=reason,
             idempotency_key=key,
             decided_at=now,
@@ -433,12 +441,13 @@ class ResolutionService:
             actor_type=ResolutionAuditActorType.HUMAN,
             resolution_plan_id=plan.id,
             proposed_action_id=action.id,
-            actor_id=reviewer_id,
+            actor_id=str(actor_user_id) if actor_user_id is not None else reviewer_id,
             event_data={
                 "decision": decision.value,
                 "approved_parameters_hash": getattr(action, "approved_parameters_hash", None),
                 "parameters_hash": parameters_hash(dict(action.parameters or {})),
                 "reviewer": reviewer_id,
+                "actor_user_id": str(actor_user_id) if actor_user_id is not None else None,
                 "comment": reason,
             },
         )

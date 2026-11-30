@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.request_context import current_request_id
@@ -63,7 +64,19 @@ class JobService:
             correlation_id=current_request_id(),
         )
         self._session.add(row)
-        self._session.commit()
+        try:
+            self._session.commit()
+        except IntegrityError:
+            self._session.rollback()
+            existing = self._session.scalar(
+                select(ProcessingJob).where(
+                    ProcessingJob.idempotency_key == key,
+                    ProcessingJob.status.in_(_ACTIVE),
+                )
+            )
+            if existing is not None:
+                return existing, True
+            raise
         return row, False
 
     def get(self, job_id: uuid.UUID) -> ProcessingJob:
@@ -191,6 +204,18 @@ class JobService:
             select(ProcessingJob.status, func.count()).group_by(ProcessingJob.status)
         ).all()
         return {status: int(count) for status, count in grouped}
+
+    def list_jobs(self, *, limit: int = 50, offset: int = 0) -> tuple[list[ProcessingJob], int]:
+        from sqlalchemy import func
+
+        total = self._session.scalar(select(func.count()).select_from(ProcessingJob))
+        rows = self._session.scalars(
+            select(ProcessingJob)
+            .order_by(ProcessingJob.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return list(rows), int(total or 0)
 
     def _fail_or_retry(self, row: ProcessingJob, *, code: str, message: str) -> None:
         safe = sanitize_public_message(message, fallback="The job failed.")

@@ -11,7 +11,14 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import LoginAttempt, Membership, Tenant, User, UserSession
+from app.db.models import (
+    IdentityAuditEvent,
+    LoginAttempt,
+    Membership,
+    Tenant,
+    User,
+    UserSession,
+)
 from app.db.tenant_filter import suspend_tenant_filter
 from app.domain.enums import MembershipRole
 from app.identity.passwords import hash_email, hash_password, verify_password
@@ -123,6 +130,7 @@ class AuthService:
         password: str,
         role: MembershipRole,
         tenant_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
     ) -> User:
         validate_password_choice(password)
         normalized = email.strip().casefold()
@@ -134,6 +142,13 @@ class AuthService:
         self._session.add(user)
         self._session.flush()
         self._session.add(Membership(user_id=user.id, tenant_id=tenant_id, role=role.value))
+        self._audit(
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            action="user_created",
+            target_user_id=user.id,
+            detail=role.value,
+        )
         self._session.commit()
         return user
 
@@ -158,6 +173,73 @@ class AuthService:
         )
         self._session.commit()
         return tenant, user
+
+    def list_users(self, tenant_id: uuid.UUID) -> list[tuple[User, Membership]]:
+        rows = self._session.execute(
+            select(User, Membership)
+            .join(Membership, Membership.user_id == User.id)
+            .where(Membership.tenant_id == tenant_id)
+            .order_by(User.email)
+        ).all()
+        return [(user, membership) for user, membership in rows]
+
+    def deactivate_user(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        actor_user_id: uuid.UUID,
+        target_user_id: uuid.UUID,
+    ) -> User:
+        if actor_user_id == target_user_id:
+            raise AuthError("self_deactivation", "You cannot deactivate your own account.")
+        membership = self._session.scalar(
+            select(Membership).where(
+                Membership.user_id == target_user_id,
+                Membership.tenant_id == tenant_id,
+            )
+        )
+        user = self._session.get(User, target_user_id) if membership is not None else None
+        if user is None or membership is None:
+            raise AuthError("not_found", "That account was not found.")
+        user.is_active = False
+        now = datetime.now(UTC)
+        with suspend_tenant_filter():
+            sessions = self._session.scalars(
+                select(UserSession).where(
+                    UserSession.user_id == user.id,
+                    UserSession.revoked_at.is_(None),
+                )
+            )
+            for row in sessions:
+                row.revoked_at = now
+        self._audit(
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            action="user_deactivated",
+            target_user_id=user.id,
+            detail=None,
+        )
+        self._session.commit()
+        return user
+
+    def _audit(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None,
+        action: str,
+        target_user_id: uuid.UUID,
+        detail: str | None,
+    ) -> None:
+        self._session.add(
+            IdentityAuditEvent(
+                tenant_id=tenant_id,
+                actor_user_id=actor_user_id,
+                action=action,
+                target_user_id=target_user_id,
+                detail=detail,
+            )
+        )
 
     def _locked(self, email_hash: str) -> bool:
         cutoff = datetime.now(UTC) - _LOCK_WINDOW

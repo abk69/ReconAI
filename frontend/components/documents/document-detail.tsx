@@ -3,15 +3,19 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useSignedInRole } from "@/components/auth/use-signed-in-role";
 import { DocumentActions } from "@/components/documents/document-actions";
 import { Lifecycle, buildLifecycle } from "@/components/documents/lifecycle";
 import { FlowRail } from "@/components/ui/flow-rail";
 import { RecordState } from "@/components/procurement/record-state";
 import { loadAside, resourceError, useResource } from "@/components/procurement/use-resource";
 import { DataTable } from "@/components/ui/data-table";
-import { getLlmUnderstanding, getProcessingJob, getRawExtraction, getUnderstanding, retryProcessingJob, understandDocument, type ProcessingJob } from "@/lib/api/documents";
+import { getLlmUnderstanding, getProcessingJob, getRawExtraction, getUnderstanding, requestAiExtraction, retryProcessingJob, understandDocument, type ProcessingJob } from "@/lib/api/documents";
+import { isApiError } from "@/lib/api/errors";
+import { getWorkerHealth } from "@/lib/api/health";
 import { getDocument, getInvoice, getVendor, listExceptions, listGoodsReceipts, listInvoices, listPurchaseOrders, runReconciliation, type ReconciliationRun } from "@/lib/api/procurement";
 import { listReviewTasks, requestReview } from "@/lib/api/workflow";
+import { canProcessDocuments } from "@/lib/access";
 import { invoiceStatusWords, relatedInvoiceSummary } from "@/lib/documents/next-action";
 import { formatTimestamp } from "@/lib/labels";
 import type {
@@ -244,6 +248,10 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [run, setRun] = useState<ReconciliationRun | null>(null);
   const [job, setJob] = useState<ProcessingJob | null>(null);
+  const [aiJob, setAiJob] = useState<ProcessingJob | null>(null);
+  const [workerNote, setWorkerNote] = useState<string | null>(null);
+  const signedIn = useSignedInRole();
+  const allowExtraction = signedIn.ready && canProcessDocuments(signedIn.role);
   useEffect(() => {
     if (!job || !["queued", "running", "retry_scheduled"].includes(job.status)) {
       return;
@@ -260,6 +268,42 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [job]);
+  const aiJobId = aiJob?.id ?? null;
+  const aiJobStatus = aiJob?.status ?? null;
+  useEffect(() => {
+    if (!aiJobId || !aiJobStatus || !["queued", "running", "retry_scheduled"].includes(aiJobStatus)) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void getProcessingJob(aiJobId)
+        .then((next) => {
+          setAiJob(next);
+          if (next.status === "succeeded" || next.status === "failed" || next.status === "cancelled") {
+            setRevision((value) => value + 1);
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [aiJobId, aiJobStatus]);
+  useEffect(() => {
+    if (!aiJobStatus || !["queued", "retry_scheduled"].includes(aiJobStatus)) {
+      setWorkerNote(null);
+      return;
+    }
+    const controller = new AbortController();
+    void getWorkerHealth(controller.signal)
+      .then(() => setWorkerNote(null))
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isApiError(error) && error.status === 503) {
+          setWorkerNote(
+            "The AI extraction job is stored, and no healthy worker is reporting. It stays queued until a worker runs it. This page does not call the model.",
+          );
+        }
+      });
+    return () => controller.abort();
+  }, [aiJobId, aiJobStatus]);
 
   const state = useResource(
     `${id}:${revision}`,
@@ -371,7 +415,13 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
               setRevision((value) => value + 1);
             } catch (error) {
               const label =
-                name === "understand" ? "Understanding" : name === "review" ? "Review request" : "Reconciliation";
+                name === "understand"
+                  ? "Understanding"
+                  : name === "ai"
+                    ? "AI extraction"
+                    : name === "review"
+                      ? "Review request"
+                      : "Reconciliation";
               setActionError(resourceError(error, label));
             } finally {
               busyRef.current = false;
@@ -412,6 +462,7 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
                 relatedInvoiceSummary={invoiceSummary}
                 ambiguitySummary={ambiguitySummary || null}
                 exceptionHref={exceptionHref}
+                allowExtraction={allowExtraction}
                 onUnderstand={() =>
                   runAction("understand", async () => {
                     const queued = await understandDocument(document.id);
@@ -428,6 +479,54 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
                   })
                 }
               />
+              <section className="rounded-md border border-line bg-surface p-4" aria-labelledby="ai-extraction-heading">
+                <h2 id="ai-extraction-heading" className="text-base font-semibold text-ink">AI extraction</h2>
+                <p className="mt-2 text-sm leading-6 text-ink-muted">
+                  This queues model assistance for the stored document. The result is a candidate, not an
+                  invoice, purchase order, or goods receipt. Opening this page does not call the model
+                  or promote extracted fields. Review and promotion stay on the review page.
+                </p>
+                <button
+                  type="button"
+                  className="mt-3 min-h-10 rounded-md bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
+                  disabled={
+                    !allowExtraction ||
+                    busy !== null ||
+                    (aiJob !== null && ["queued", "running", "retry_scheduled"].includes(aiJob.status))
+                  }
+                  title={allowExtraction ? undefined : "This role cannot request AI extraction."}
+                  onClick={() =>
+                    runAction("ai", async () => {
+                      setAiJob(await requestAiExtraction(document.id));
+                    })
+                  }
+                >
+                  {busy === "ai" ? "Requesting AI extraction." : "Request AI extraction"}
+                </button>
+                {aiJob ? (
+                  <p className="mt-3 text-sm leading-6" role="status">
+                    AI extraction is {aiJob.status.replaceAll("_", " ")}.
+                    {aiJob.reused_existing ? " The backend reused the active job." : ""}
+                    {aiJob.error_code ? ` ${aiJob.error_code}.` : ""}
+                    {aiJob.error_message ? ` ${aiJob.error_message}` : ""}
+                    {aiJob.status === "failed" ? (
+                      <button
+                        type="button"
+                        className="ml-2 text-brand underline"
+                        disabled={busy !== null}
+                        onClick={() =>
+                          runAction("ai", async () => {
+                            setAiJob(await retryProcessingJob(aiJob.id));
+                          })
+                        }
+                      >
+                        Retry AI extraction
+                      </button>
+                    ) : null}
+                  </p>
+                ) : null}
+                {workerNote ? <p className="mt-2 text-sm leading-6">{workerNote}</p> : null}
+              </section>
               {job ? (
                 <p className="text-sm leading-6" role="status">
                   Document processing is {job.status.replaceAll("_", " ")}.
@@ -618,7 +717,9 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
                     <p>Model: {llm.model}</p>
                     <p>Prompt version: {llm.prompt_version}</p>
                     <p>Invocation status: {llm.invocation_status}</p>
-                    <p>Application quality: {llm.application_quality ?? "No application quality value was stored."}</p>
+                    <p>
+                      Application quality: {llm.application_quality ?? "No application quality value was stored."} This is the stored quality label, not a calibrated confidence score.
+                    </p>
                     {llm.quality_reasons.length > 0 ? (
                       <ul className="list-disc pl-5">
                         {llm.quality_reasons.map((reason, index) => (
@@ -651,6 +752,9 @@ export function DocumentIntelligencePage({ id }: { id: string }) {
                         Usage tokens: input {llm.usage.input_tokens ?? "unavailable"}, output {llm.usage.output_tokens ?? "unavailable"}, total {llm.usage.total_tokens ?? "unavailable"}.
                       </p>
                     ) : <p>No usage figures were stored.</p>}
+                    <p>
+                      The fields below are a model candidate. They are not authoritative financial data until a person reviews and promotes them.
+                    </p>
                     <CandidateFields candidate={llm.candidate} heading="AI-assisted extraction candidate" />
                     <h3 className="font-semibold">Deterministic extraction vs AI-assisted extraction</h3>
                     {llm.comparison ? (

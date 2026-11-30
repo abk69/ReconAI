@@ -9,9 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.deps import CurrentUser
 from app.db.models import Document, DocumentExtractionResult
 from app.db.session import get_db
 from app.domain.enums import DocumentType, ReviewAction, ReviewPriority, ReviewStatus
+from app.identity.actors import persisted_user_id
 from app.review.transitions import InvalidReviewTransitionError
 from app.schemas.review import (
     PromoteResponse,
@@ -207,10 +209,16 @@ def approve_review_task(
     task_id: UUID,
     body: ReviewApproveRequest,
     session: DbSession,
+    principal: CurrentUser,
 ) -> ReviewTaskResponse:
     service = ReviewService(session)
     try:
-        task = service.approve(task_id, reviewer=body.reviewer, reason=body.reason)
+        task = service.approve(
+            task_id,
+            reviewer=principal.email,
+            actor_user_id=persisted_user_id(session, principal.user_id),
+            reason=body.reason,
+        )
     except ReviewNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (ReviewValidationError, InvalidReviewTransitionError) as exc:
@@ -223,6 +231,7 @@ def correct_review_task(
     task_id: UUID,
     body: ReviewCorrectRequest,
     session: DbSession,
+    principal: CurrentUser,
 ) -> ReviewTaskResponse:
     service = ReviewService(session)
     corrections = [c.model_dump(mode="json") for c in body.corrections]
@@ -230,7 +239,8 @@ def correct_review_task(
         task = service.correct(
             task_id,
             corrections=corrections,
-            reviewer=body.reviewer,
+            reviewer=principal.email,
+            actor_user_id=persisted_user_id(session, principal.user_id),
             reason=body.reason,
         )
     except ReviewNotFoundError as exc:
@@ -245,10 +255,16 @@ def reject_review_task(
     task_id: UUID,
     body: ReviewRejectRequest,
     session: DbSession,
+    principal: CurrentUser,
 ) -> ReviewTaskResponse:
     service = ReviewService(session)
     try:
-        task = service.reject(task_id, reviewer=body.reviewer, reason=body.reason)
+        task = service.reject(
+            task_id,
+            reviewer=principal.email,
+            actor_user_id=persisted_user_id(session, principal.user_id),
+            reason=body.reason,
+        )
     except ReviewNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (ReviewValidationError, InvalidReviewTransitionError) as exc:
@@ -257,11 +273,18 @@ def reject_review_task(
 
 
 @router.post("/tasks/{task_id}/promote", response_model=PromoteResponse)
-def promote_review_task(task_id: UUID, session: DbSession) -> PromoteResponse:
+def promote_review_task(
+    task_id: UUID,
+    session: DbSession,
+    principal: CurrentUser,
+) -> PromoteResponse:
     """Promote an APPROVED/CORRECTED candidate into authoritative PO/GRN/Invoice rows."""
     service = PromotionService(session)
     try:
-        task = service.promote(task_id)
+        task = service.promote(
+            task_id,
+            actor_user_id=persisted_user_id(session, principal.user_id),
+        )
     except ReviewNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except PromotionNotAllowedError as exc:

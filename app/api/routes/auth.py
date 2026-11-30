@@ -1,11 +1,14 @@
 """Login, logout, current user, and admin provisioning."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import CurrentUser, DbSession
 from app.core.config import get_settings
 from app.domain.enums import MembershipRole
+from app.identity.actors import persisted_user_id
 from app.identity.permissions import Permission
 from app.identity.service import CSRF_COOKIE, SESSION_COOKIE, AuthError, AuthService, Principal
 
@@ -117,6 +120,7 @@ def create_user(
             password=body.password,
             role=body.role,
             tenant_id=principal.tenant_id,
+            actor_user_id=persisted_user_id(session, principal.user_id),
         )
     except AuthError as exc:
         raise HTTPException(
@@ -127,4 +131,73 @@ def create_user(
         tenant_id=str(principal.tenant_id),
         email=user.email,
         role=body.role.value,
+    )
+
+
+class UserAccountResponse(BaseModel):
+    user_id: str
+    email: str
+    role: str
+    is_active: bool
+
+
+@router.get("/users", response_model=list[UserAccountResponse])
+def list_users(principal: CurrentUser, session: DbSession) -> list[UserAccountResponse]:
+    if not principal.allows(Permission.MANAGE_USERS):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You cannot do that.")
+    rows = AuthService(session).list_users(principal.tenant_id)
+    return [
+        UserAccountResponse(
+            user_id=str(user.id),
+            email=user.email,
+            role=membership.role,
+            is_active=user.is_active,
+        )
+        for user, membership in rows
+    ]
+
+
+@router.post("/users/{user_id}/deactivate", response_model=UserAccountResponse)
+def deactivate_user(
+    user_id: str,
+    principal: CurrentUser,
+    session: DbSession,
+) -> UserAccountResponse:
+    if not principal.allows(Permission.MANAGE_USERS):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You cannot do that.")
+    try:
+        target = UUID(user_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="That account was not found.",
+        ) from exc
+    actor = persisted_user_id(session, principal.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An authenticated administrator is required.",
+        )
+    try:
+        user = AuthService(session).deactivate_user(
+            tenant_id=principal.tenant_id,
+            actor_user_id=actor,
+            target_user_id=target,
+        )
+    except AuthError as exc:
+        code = status.HTTP_404_NOT_FOUND if exc.code == "not_found" else status.HTTP_409_CONFLICT
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    membership_role = next(
+        (
+            membership.role
+            for listed, membership in AuthService(session).list_users(principal.tenant_id)
+            if listed.id == user.id
+        ),
+        "",
+    )
+    return UserAccountResponse(
+        user_id=str(user.id),
+        email=user.email,
+        role=membership_role,
+        is_active=user.is_active,
     )

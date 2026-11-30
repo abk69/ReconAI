@@ -50,7 +50,6 @@ def _default_principal() -> Generator[None, None, None]:
     """Existing API tests keep working as the isolated test tenant's admin."""
 
     def _override() -> Principal:
-        set_tenant_id(TEST_TENANT_ID)
         return test_admin_principal()
 
     app.dependency_overrides[get_principal] = _override

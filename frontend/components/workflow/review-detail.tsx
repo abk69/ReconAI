@@ -107,7 +107,6 @@ export function ReviewDetail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reviewer, setReviewer] = useState("");
   const [reason, setReason] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [fields, setFields] = useState<CorrectionField[]>([]);
@@ -474,12 +473,12 @@ export function ReviewDetail({ id }: { id: string }) {
                 onCancel={() => setDialog(null)}
                 onConfirm={() =>
                   void run(
-                    () => approveReviewTask(item.id, { reviewer: reviewer || undefined, reason: reason || undefined }),
+                    () => approveReviewTask(item.id, { reason: reason || undefined }),
                     (status) => `Backend recorded review status ${status}.`,
                   )
                 }
               >
-                <IdentityFields reviewer={reviewer} reason={reason} onReviewer={setReviewer} onReason={setReason} />
+                <IdentityFields reason={reason} onReason={setReason} />
               </ConfirmDialog>
               <ConfirmDialog
                 open={dialog === "reject"}
@@ -490,12 +489,12 @@ export function ReviewDetail({ id }: { id: string }) {
                 onCancel={() => setDialog(null)}
                 onConfirm={() =>
                   void run(
-                    () => rejectReviewTask(item.id, { reviewer: reviewer || undefined, reason: reason || undefined }),
+                    () => rejectReviewTask(item.id, { reason: reason || undefined }),
                     (status) => `Backend recorded review status ${status}.`,
                   )
                 }
               >
-                <IdentityFields reviewer={reviewer} reason={reason} onReviewer={setReviewer} onReason={setReason} />
+                <IdentityFields reason={reason} onReason={setReason} />
               </ConfirmDialog>
               <ConfirmDialog
                 open={dialog === "promote"}
@@ -526,7 +525,6 @@ export function ReviewDetail({ id }: { id: string }) {
                   void run(
                     () =>
                       correctReviewTask(item.id, {
-                        reviewer: reviewer || undefined,
                         reason: reason || undefined,
                         corrections: changes,
                       }),
@@ -534,7 +532,7 @@ export function ReviewDetail({ id }: { id: string }) {
                   )
                 }
               >
-                <IdentityFields reviewer={reviewer} reason={reason} onReviewer={setReviewer} onReason={setReason} />
+                <IdentityFields reason={reason} onReason={setReason} />
               </ConfirmDialog>
             </>
           );
@@ -545,26 +543,15 @@ export function ReviewDetail({ id }: { id: string }) {
 }
 
 function IdentityFields({
-  reviewer,
   reason,
-  onReviewer,
   onReason,
 }: {
-  reviewer: string;
   reason: string;
-  onReviewer: (value: string) => void;
   onReason: (value: string) => void;
 }) {
   return (
     <div className="mt-4 grid gap-3">
-      <label className="flex flex-col gap-1 text-xs text-ink-muted">
-        Reviewer
-        <input
-          className="rounded-md border border-line px-2 py-2 text-sm text-ink"
-          value={reviewer}
-          onChange={(event) => onReviewer(event.target.value)}
-        />
-      </label>
+      <p className="text-xs text-ink-muted">The signed-in account is recorded as the reviewer.</p>
       <label className="flex flex-col gap-1 text-xs text-ink-muted">
         Comment
         <textarea

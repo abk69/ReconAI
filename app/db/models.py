@@ -26,6 +26,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -58,6 +59,34 @@ from app.domain.enums import (
     WorkflowRequestStatus,
 )
 from app.embeddings.constants import DEFAULT_EMBEDDING_DIMENSION
+
+
+def _scoped_key(prefix: str, column: str) -> tuple[Index, Index]:
+    """One key per tenant, and one key among rows that still have no tenant.
+
+    PostgreSQL and SQLite both treat NULL as distinct in a normal unique
+    constraint, which would let two unassigned rows share a key.
+    """
+    assigned = f"tenant_id IS NOT NULL AND {column} IS NOT NULL"
+    legacy = f"tenant_id IS NULL AND {column} IS NOT NULL"
+    return (
+        Index(
+            f"uq_{prefix}_tenant_{column}",
+            "tenant_id",
+            column,
+            unique=True,
+            sqlite_where=text(assigned),
+            postgresql_where=text(assigned),
+        ),
+        Index(
+            f"uq_{prefix}_legacy_{column}",
+            column,
+            unique=True,
+            sqlite_where=text(legacy),
+            postgresql_where=text(legacy),
+        ),
+    )
+
 
 # PostgreSQL uses JSONB; SQLite tests use JSON via dialect variant.
 JsonDocument = JSONB().with_variant(JSON(), "sqlite")
@@ -269,6 +298,7 @@ class Invoice(TenantScoped, Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "invoice_number", name="uq_invoices_tenant_invoice_number"),
         Index("ix_invoices_invoice_number", "invoice_number"),
+        Index("ix_invoices_invoice_date", "invoice_date"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -295,6 +325,13 @@ class Invoice(TenantScoped, Base):
     subtotal: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     tax_amount: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
     total_amount: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"))
+    # manual or promotion. NULL on rows written before this column existed.
+    entry_origin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -357,7 +394,10 @@ class ReconciliationException(TenantScoped, Base):
     """Exception raised by deterministic reconciliation, with preserved evidence."""
 
     __tablename__ = "reconciliation_exceptions"
-    __table_args__ = (Index("ix_reconciliation_exceptions_status", "status"),)
+    __table_args__ = (
+        Index("ix_reconciliation_exceptions_status", "status"),
+        *_scoped_key("reconciliation_exceptions", "fingerprint"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     exception_type: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -398,7 +438,10 @@ class ReconciliationException(TenantScoped, Base):
         default=dict,
     )
     # Stable identity for idempotent upserts across re-runs of the same facts.
-    fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Null until a later reconciliation can defend a single-currency amount.
+    financial_impact_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    financial_impact_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -706,6 +749,11 @@ class ReviewDecision(TenantScoped, Base):
     corrected_value: Mapped[Any | None] = mapped_column(JsonDocument, nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewer: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     evidence_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1078,10 +1126,7 @@ class ActionApproval(TenantScoped, Base):
     __tablename__ = "action_approvals"
     __table_args__ = (
         Index("ix_action_approvals_proposed_action_id", "proposed_action_id"),
-        UniqueConstraint(
-            "idempotency_key",
-            name="uq_action_approvals_idempotency_key",
-        ),
+        *_scoped_key("action_approvals", "idempotency_key"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -1092,6 +1137,11 @@ class ActionApproval(TenantScoped, Base):
     )
     decision: Mapped[str] = mapped_column(String(32), nullable=False)
     reviewer: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     decided_at: Mapped[datetime] = mapped_column(
@@ -1111,14 +1161,13 @@ class ActionApproval(TenantScoped, Base):
 class ActionExecution(TenantScoped, Base):
     """Execution attempt/result for a ProposedAction.
 
-    ``idempotency_key`` is unique so retries cannot create duplicate executions.
+    ``idempotency_key`` is unique inside one tenant. Rows with no tenant keep the
+    older global uniqueness rule so a retry still cannot double-execute.
     """
 
     __tablename__ = "action_executions"
     __table_args__ = (
-        UniqueConstraint(
-            "idempotency_key", name="uq_action_executions_idempotency_key"
-        ),
+        *_scoped_key("action_executions", "idempotency_key"),
         Index("ix_action_executions_proposed_action_id", "proposed_action_id"),
         Index("ix_action_executions_status", "execution_status"),
     )
@@ -1135,6 +1184,11 @@ class ActionExecution(TenantScoped, Base):
         default=ExecutionStatus.PENDING.value,
     )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     result: Mapped[dict[str, Any] | None] = mapped_column(JsonDocument, nullable=True)
@@ -1633,6 +1687,14 @@ class ProcessingJob(TenantScoped, Base):
     __table_args__ = (
         Index("ix_processing_jobs_claim", "status", "run_after"),
         Index("ix_processing_jobs_resource", "resource_type", "resource_id"),
+        Index(
+            "uq_processing_jobs_one_active",
+            "tenant_id",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=text("status IN ('queued', 'running', 'retry_scheduled')"),
+            postgresql_where=text("status IN ('queued', 'running', 'retry_scheduled')"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -1657,6 +1719,29 @@ class ProcessingJob(TenantScoped, Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class IdentityAuditEvent(TenantScoped, Base):
+    """Account administration records. Historical rows keep a null actor."""
+
+    __tablename__ = "identity_audit_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Suspense, useRef, useState } from "react";
 
+import { useSignedInRole } from "@/components/auth/use-signed-in-role";
 import { UploadDialog } from "@/components/documents/upload-dialog";
 import { FilterBar, useListQuery } from "@/components/procurement/filters";
 import { RecordState } from "@/components/procurement/record-state";
@@ -11,6 +12,7 @@ import { DataTable, Pager } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { LoadingState } from "@/components/ui/state";
 import { listDocuments } from "@/lib/api/procurement";
+import { canProcessDocuments } from "@/lib/access";
 import { documentGuidance, documentKind, documentSetTags } from "@/lib/documents/next-action";
 
 const LIMIT = 25;
@@ -23,6 +25,8 @@ const DOCUMENT_TYPES = [
 
 function DocumentsBody() {
   const query = useListQuery();
+  const signedIn = useSignedInRole();
+  const canUpload = signedIn.ready && canProcessDocuments(signedIn.role);
   const uploadButtonRef = useRef<HTMLButtonElement>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadVersion, setUploadVersion] = useState(0);
@@ -57,7 +61,9 @@ function DocumentsBody() {
         <button
           ref={uploadButtonRef}
           type="button"
-          className="min-h-10 rounded-lg bg-brand px-3 py-2 text-sm text-on-brand"
+          className="min-h-10 rounded-lg bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
+          disabled={!canUpload}
+          title={canUpload ? undefined : "This role cannot upload documents."}
           onClick={() => setUploadOpen(true)}
         >
           Upload document

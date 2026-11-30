@@ -1,20 +1,26 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense } from "react";
+import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
 
 import { FilterBar, useListQuery } from "@/components/procurement/filters";
 import { RecordState } from "@/components/procurement/record-state";
-import { useResource } from "@/components/procurement/use-resource";
+import { resourceError, useResource } from "@/components/procurement/use-resource";
 import { Pager } from "@/components/ui/data-table";
 import { EnumBadge } from "@/components/ui/enum-badge";
 import { LoadingState } from "@/components/ui/state";
-import { listPolicies } from "@/lib/api/policies";
+import { createPolicy, listPolicies } from "@/lib/api/policies";
 import { formatTimestamp } from "@/lib/labels";
 
 const LIMIT = 25;
 
 function LibraryBody() {
+  const router = useRouter();
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const query = useListQuery();
   const status = query.versionStatus;
   const key = `policies:${status}:${query.offset}`;
@@ -34,9 +40,54 @@ function LibraryBody() {
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Policy intelligence</h1>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-ink-muted">
           Stored policy documents and versions. A version status is not a reconciliation fact, and
-          ACTIVE does not mean the version applies to every transaction.
+          ACTIVE does not mean the version applies to every transaction. Creating a policy is a
+          separate action and does not ingest or embed text.
         </p>
       </div>
+      <form
+        className="space-y-3 rounded-md border border-line bg-surface p-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          setFormError(null);
+          void createPolicy({ name: name.trim(), description: description.trim() || undefined })
+            .then((created) => router.push(`/policies/${created.id}`))
+            .catch((error: unknown) => setFormError(resourceError(error, "Policy")))
+            .finally(() => setBusy(false));
+        }}
+      >
+        <h2 className="text-base font-semibold text-ink">Create a policy</h2>
+        <label className="flex flex-col gap-1 text-xs text-ink-muted">
+          Name
+          <input
+            required
+            className="min-h-10 rounded-md border border-line bg-canvas px-2 py-2 text-sm text-ink"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-ink-muted">
+          Description
+          <textarea
+            className="min-h-20 rounded-md border border-line bg-canvas px-2 py-2 text-sm text-ink"
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+          />
+        </label>
+        <button
+          type="submit"
+          className="min-h-10 rounded-md bg-brand px-3 py-2 text-sm text-on-brand disabled:opacity-60"
+          disabled={busy || name.trim().length === 0}
+        >
+          {busy ? "Creating policy." : "Create policy"}
+        </button>
+        {formError ? (
+          <p className="text-sm" role="alert">
+            {formError}
+          </p>
+        ) : null}
+      </form>
       <FilterBar
         fields={[
           { name: "version_status", label: "Version status", options: ["DRAFT", "ACTIVE", "RETIRED"] },

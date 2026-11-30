@@ -170,6 +170,8 @@ class ProcurementService:
         tax_amount: Decimal = Decimal("0"),
         total_amount: Decimal = Decimal("0"),
         lines: list[dict[str, object]] | None = None,
+        entry_origin: str | None = None,
+        created_by_user_id: UUID | None = None,
     ) -> Invoice:
         if self._session.get(Vendor, vendor_id) is None:
             raise ProcurementNotFoundError(f"Vendor {vendor_id} was not found.")
@@ -189,6 +191,8 @@ class ProcurementService:
             subtotal=subtotal,
             tax_amount=tax_amount,
             total_amount=total_amount,
+            entry_origin=entry_origin,
+            created_by_user_id=created_by_user_id,
         )
         for line in lines or []:
             po_line_id = line.get("purchase_order_line_id")

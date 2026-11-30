@@ -45,7 +45,11 @@ def test_dashboard_summary_empty(db_session: Session) -> None:
         assert body["pending_reviews"] == []
         assert body["recent_activity"] == []
         assert "not fraud probabilities" in body["risk_note"]
-        assert "matched total" in body["reconciliation_note"]
+        assert "Received invoices" in body["reconciliation_note"]
+        assert body["invoice_population"]["match_rate"] is None
+        assert body["invoice_population"]["matched_count"] == 0
+        assert body["monthly_invoice_totals"] == []
+        assert body["open_exception_impact"] == []
         assert "storage_path" not in response.text
     finally:
         app.dependency_overrides.clear()

@@ -11,6 +11,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from app.domain.enums import ExceptionSeverity, ExceptionType
+from app.reconciliation.impact import price_impact, quantity_impact, tax_impact
 from app.reconciliation.schemas import (
     EngineGoodsReceipt,
     EngineInvoice,
@@ -214,6 +215,7 @@ def quantity_exceptions_for_line(
     invoice_line_ids: list[UUID],
     invoice_id: UUID | None,
     goods_receipt_ids: list[UUID],
+    invoice_currency: str | None,
     config: ReconciliationConfig,
 ) -> list[ExceptionDraft]:
     """Flag quantity rule violations; do not flag valid partial delivery."""
@@ -254,6 +256,13 @@ def quantity_exceptions_for_line(
     for rule_key, left, right, message in checks:
         if not exceeds_quantity_tolerance(left, right, tolerance):
             continue
+        impact_amount, impact_currency = quantity_impact(
+            left_quantity=left,
+            right_quantity=right,
+            po_unit_price=po_line.unit_price,
+            purchase_order_currency=purchase_order.currency,
+            invoice_currency=invoice_currency,
+        )
         drafts.append(
             ExceptionDraft(
                 exception_type=ExceptionType.QUANTITY_MISMATCH,
@@ -290,6 +299,8 @@ def quantity_exceptions_for_line(
                     "invoice_line_ids": [str(i) for i in invoice_line_ids],
                     "goods_receipt_ids": [str(i) for i in goods_receipt_ids],
                 },
+                financial_impact_amount=impact_amount,
+                financial_impact_currency=impact_currency,
             )
         )
     return drafts
@@ -309,6 +320,13 @@ def price_exception_for_line(
         return None
     abs_var = abs(billed - expected)
     pct_var = percent_variance(expected, billed)
+    impact_amount, impact_currency = price_impact(
+        expected_unit_price=expected,
+        billed_unit_price=billed,
+        invoiced_quantity=invoice_line.quantity,
+        purchase_order_currency=purchase_order.currency,
+        invoice_currency=invoice.currency,
+    )
     return ExceptionDraft(
         exception_type=ExceptionType.PRICE_MISMATCH,
         severity=ExceptionSeverity.HIGH,
@@ -340,6 +358,8 @@ def price_exception_for_line(
             "expected_value": _decimal_str(expected),
             "actual_value": _decimal_str(billed),
         },
+        financial_impact_amount=impact_amount,
+        financial_impact_currency=impact_currency,
     )
 
 
@@ -357,6 +377,14 @@ def tax_exception_for_line(
         return None
     abs_var = abs(actual - expected)
     pct_var = percent_variance(expected, actual)
+    impact_amount, impact_currency = tax_impact(
+        expected_rate=expected,
+        actual_rate=actual,
+        invoiced_quantity=invoice_line.quantity,
+        po_unit_price=po_line.unit_price,
+        purchase_order_currency=purchase_order.currency,
+        invoice_currency=invoice.currency,
+    )
     return ExceptionDraft(
         exception_type=ExceptionType.TAX_MISMATCH,
         severity=ExceptionSeverity.MEDIUM,
@@ -388,6 +416,8 @@ def tax_exception_for_line(
             "expected_value": _decimal_str(expected),
             "actual_value": _decimal_str(actual),
         },
+        financial_impact_amount=impact_amount,
+        financial_impact_currency=impact_currency,
     )
 
 
